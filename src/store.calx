@@ -1,0 +1,204 @@
+// In-memory claim indices (claims_by_chunk, chunks_by_owner, trusted_by_owner)
+// and state mutations (claim, unclaim, admin_unclaim, trust, untrust).
+
+import types.{ChunkPos, Claim, DEFAULT_MAX_CHUNKS}
+
+pub enum ClaimError {
+    AlreadyClaimed { owner_uuid: String }
+    QuotaExceeded { current: usize, limit: usize }
+}
+
+pub enum UnclaimError {
+    NotClaimed
+    NotOwner { owner_uuid: String }
+}
+
+pub enum TrustError {
+    CannotTrustSelf
+    AlreadyTrusted
+    NotTrusted
+}
+
+pub struct ClaimStore {
+    pub max_chunks_per_player: usize
+    pub claims_by_chunk: Map<ChunkPos, Claim>
+    pub chunks_by_owner: Map<String, List<ChunkPos>>
+    pub trusted_by_owner: Map<String, Set<String>>
+}
+
+impl ClaimStore {
+    pub fn new(max_chunks_per_player: usize) -> ClaimStore {
+        return ClaimStore {
+            max_chunks_per_player: max_chunks_per_player,
+            claims_by_chunk: Map<ChunkPos, Claim>(),
+            chunks_by_owner: Map<String, List<ChunkPos>>(),
+            trusted_by_owner: Map<String, Set<String>>(),
+        }
+    }
+
+    pub fn with_default_limit() -> ClaimStore {
+        return ClaimStore.new(DEFAULT_MAX_CHUNKS)
+    }
+
+    pub fn is_claimed(self, pos: ChunkPos) -> bool {
+        return self.claims_by_chunk.contains(pos)
+    }
+
+    // Returns a cloned Claim snapshot for inspection (e.g. /claim info)
+    pub fn get_claim(self, pos: ChunkPos) -> Claim? {
+        if let claim = self.claims_by_chunk.find(pos) {
+            return some(claim.copy())
+        }
+        return none
+    }
+
+    pub fn get_owner(self, pos: ChunkPos) -> String? {
+        if let claim = self.claims_by_chunk.find(pos) {
+            return some(claim.owner_uuid.copy())
+        }
+        return none
+    }
+
+    // O(1) lookup for /claim list
+    pub fn get_owner_chunks(self, owner_uuid: String) -> List<ChunkPos> {
+        var result = List<ChunkPos>()
+        if let chunks = self.chunks_by_owner.find(owner_uuid) {
+            for pos in chunks {
+                result.push(pos)
+            }
+        }
+        return result
+    }
+
+    pub fn owner_chunk_count(self, owner_uuid: String) -> usize {
+        if let chunks = self.chunks_by_owner.find(owner_uuid) {
+            return chunks.len()
+        }
+        return 0
+    }
+
+    pub fn get_trusted(self, owner_uuid: String) -> Set<String> {
+        var result = Set<String>()
+        if let trusted = self.trusted_by_owner.find(owner_uuid) {
+            for uuid in trusted {
+                result.insert(uuid.copy())
+            }
+        }
+        return result
+    }
+
+    // Claims a chunk for the given owner after validating availability and quota
+    pub fn claim(mut self, owner_uuid: String, pos: ChunkPos, now: i64) ! ClaimError {
+        if let existing = self.claims_by_chunk.find(pos) {
+            fail ClaimError.AlreadyClaimed { owner_uuid: existing.owner_uuid.copy() }
+        }
+
+        let current_count = self.owner_chunk_count(owner_uuid)
+        if current_count >= self.max_chunks_per_player {
+            fail ClaimError.QuotaExceeded {
+                current: current_count,
+                limit: self.max_chunks_per_player,
+            }
+        }
+
+        var claim = Claim.new(owner_uuid.copy(), now)
+        if let owner_trusted = self.trusted_by_owner.find(owner_uuid) {
+            for trusted_uuid in owner_trusted {
+                claim.trusted.insert(trusted_uuid.copy())
+            }
+        }
+
+        self.claims_by_chunk.insert(pos, claim)
+
+        var owner_chunks = self.get_owner_chunks(owner_uuid)
+        owner_chunks.push(pos)
+        self.chunks_by_owner.insert(owner_uuid.copy(), owner_chunks)
+    }
+
+    // Releases a chunk if the requester is its owner
+    pub fn unclaim(mut self, requester_uuid: String, pos: ChunkPos) ! UnclaimError {
+        let owner_uuid = self.get_owner(pos) else fail UnclaimError.NotClaimed
+        if owner_uuid != requester_uuid {
+            fail UnclaimError.NotOwner { owner_uuid: owner_uuid }
+        }
+
+        self.remove_claim_internal(pos, owner_uuid)
+    }
+
+    // Administratively releases a chunk regardless of who owns it
+    pub fn admin_unclaim(mut self, pos: ChunkPos) ! UnclaimError {
+        let owner_uuid = self.get_owner(pos) else fail UnclaimError.NotClaimed
+        self.remove_claim_internal(pos, owner_uuid)
+    }
+
+    // Grants global trust to target_uuid across all current and future chunks of owner_uuid
+    pub fn trust(mut self, owner_uuid: String, target_uuid: String) ! TrustError {
+        if owner_uuid == target_uuid {
+            fail TrustError.CannotTrustSelf
+        }
+
+        var trusted_set = self.get_trusted(owner_uuid)
+        if trusted_set.contains(target_uuid) {
+            fail TrustError.AlreadyTrusted
+        }
+
+        trusted_set.insert(target_uuid.copy())
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+
+        let owner_chunks = self.get_owner_chunks(owner_uuid)
+        for pos in owner_chunks {
+            self.claims_by_chunk[pos].trusted.insert(target_uuid.copy())
+        }
+    }
+
+    // Revokes global trust from target_uuid across all chunks of owner_uuid
+    pub fn untrust(mut self, owner_uuid: String, target_uuid: String) ! TrustError {
+        var trusted_set = self.get_trusted(owner_uuid)
+        if not trusted_set.contains(target_uuid) {
+            fail TrustError.NotTrusted
+        }
+
+        trusted_set.remove(target_uuid)
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+
+        let owner_chunks = self.get_owner_chunks(owner_uuid)
+        for pos in owner_chunks {
+            self.claims_by_chunk[pos].trusted.remove(target_uuid)
+        }
+    }
+
+    // Rebuilds all in-memory indices when loading persisted claims on server boot
+    pub fn load_claim(mut self, pos: ChunkPos, claim: own Claim) {
+        let owner_uuid = claim.owner_uuid.copy()
+
+        var trusted_set = self.get_trusted(owner_uuid)
+        for trusted_uuid in claim.trusted {
+            trusted_set.insert(trusted_uuid.copy())
+        }
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+
+        self.claims_by_chunk.insert(pos, claim)
+
+        var owner_chunks = self.get_owner_chunks(owner_uuid)
+        owner_chunks.push(pos)
+        self.chunks_by_owner.insert(owner_uuid, owner_chunks)
+    }
+
+    fn remove_claim_internal(mut self, pos: ChunkPos, owner_uuid: String) {
+        _ = self.claims_by_chunk.remove(pos)
+
+        let existing_chunks = self.get_owner_chunks(owner_uuid)
+        var remaining = List<ChunkPos>()
+        for chunk in existing_chunks {
+            if chunk != pos {
+                remaining.push(chunk)
+            }
+        }
+
+        if remaining.len() == 0 {
+            _ = self.chunks_by_owner.remove(owner_uuid)
+        } else {
+            self.chunks_by_owner.insert(owner_uuid.copy(), remaining)
+        }
+    }
+}

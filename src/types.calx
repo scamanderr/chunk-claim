@@ -43,14 +43,6 @@ impl ChunkPos {
     pub fn max_block_z(self) -> i32 {
         return (self.chunk_z << CHUNK_SHIFT) + (CHUNK_SIZE - 1)
     }
-
-    pub fn copy(self) -> ChunkPos {
-        return ChunkPos {
-            dimension_id: self.dimension_id,
-            chunk_x: self.chunk_x,
-            chunk_z: self.chunk_z,
-        }
-    }
 }
 
 // Protection metadata for a claimed chunk
@@ -64,8 +56,20 @@ impl Claim {
     pub fn new(owner_uuid: own String, created_at: i64) -> Claim {
         return Claim {
             owner_uuid: owner_uuid,
-            trusted: Set.new(),
+            trusted: Set<String>(),
             created_at: created_at,
+        }
+    }
+
+    pub fn copy(self) -> Claim {
+        var trusted_copy = Set<String>()
+        for uuid in self.trusted {
+            trusted_copy.insert(uuid.copy())
+        }
+        return Claim {
+            owner_uuid: self.owner_uuid.copy(),
+            trusted: trusted_copy,
+            created_at: self.created_at,
         }
     }
 }

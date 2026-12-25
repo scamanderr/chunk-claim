@@ -1,0 +1,41 @@
+import types.{ChunkPos}
+import store.{ClaimStore}
+
+// Zero-copy O(1) authorization check for block break/place, container interaction, and entity damage
+pub fn can_interact(store: ClaimStore, player_uuid: String, is_admin: bool, pos: ChunkPos) -> bool {
+    if is_admin {
+        return true
+    }
+
+    if let existing = store.claims_by_chunk.find(pos) {
+        if existing.owner_uuid == player_uuid {
+            return true
+        }
+        return existing.trusted.contains(player_uuid)
+    }
+
+    return true
+}
+
+// Zero-copy O(1) border check for pistons and fluid flow across chunk boundaries
+// Wilderness can always be affected, a claimed target can only be affected
+// from a source chunk owned by the exact same player
+pub fn can_border_affect(store: ClaimStore, source_pos: ChunkPos, target_pos: ChunkPos) -> bool {
+    if source_pos == target_pos {
+        return true
+    }
+
+    if let target = store.claims_by_chunk.find(target_pos) {
+        if let source = store.claims_by_chunk.find(source_pos) {
+            return source.owner_uuid == target.owner_uuid
+        }
+        return false
+    }
+
+    return true
+}
+
+// Returns true if explosions are allowed to destroy blocks in this chunk
+pub fn can_explosion_break(store: ClaimStore, pos: ChunkPos) -> bool {
+    return not store.claims_by_chunk.contains(pos)
+}

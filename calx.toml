@@ -1,0 +1,6 @@
+[package]
+name = "chunkclaim_root"
+version = "0.1.0"
+
+[dependencies]
+chunkclaim = { path = "src" }

@@ -1,0 +1,177 @@
+import chunkclaim.types.{ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END}
+import chunkclaim.store.{ClaimStore, ClaimError, UnclaimError, TrustError}
+import chunkclaim.permissions.{can_interact, can_border_affect, can_explosion_break}
+
+@test
+fn test_claim_quota_and_unclaim_refund() ! ClaimError {
+    var store = ClaimStore.new(2)
+    let alice = String("uuid-alice")
+
+    let c1 = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let c2 = ChunkPos.new(DIM_OVERWORLD, 1, 0)
+    let c3 = ChunkPos.new(DIM_OVERWORLD, 2, 0)
+
+    try store.claim(alice, c1, 1000)
+    try store.claim(alice, c2, 1001)
+    assert(store.owner_chunk_count(alice) == 2, "alice should own 2 chunks")
+
+    // Third claim must fail with QuotaExceeded
+    var quota_failed = false
+    match store.claim(alice, c3, 1002) {
+        ok => panic("claiming beyond limit must fail"),
+        err(e) => match e {
+            ClaimError.QuotaExceeded { current, limit } => {
+                assert(current == 2 and limit == 2, "quota error should report 2/2")
+                quota_failed = true
+            },
+            _ => panic("expected QuotaExceeded error"),
+        },
+    }
+    assert(quota_failed, "claiming beyond limit must fail")
+
+    // Unclaiming refunds quota so c3 can now be claimed
+    match store.unclaim(alice, c1) {
+        ok => {},
+        err(_) => panic("owner unclaim should succeed"),
+    }
+    assert(store.owner_chunk_count(alice) == 1, "unclaim should decrement chunk count")
+    try store.claim(alice, c3, 1003)
+    assert(store.owner_chunk_count(alice) == 2, "alice should be able to claim again after unclaim")
+}
+
+@test
+fn test_ownership_conflict_and_admin_unclaim() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let pos = ChunkPos.new(DIM_OVERWORLD, -1, -2)
+
+    try store.claim(alice, pos, 1000)
+
+    // Bob cannot claim Alice's chunk
+    var conflict_detected = false
+    match store.claim(bob, pos, 1001) {
+        ok => panic("claiming another player's chunk must fail"),
+        err(e) => match e {
+            ClaimError.AlreadyClaimed { owner_uuid } => {
+                assert(owner_uuid == alice, "error should report alice as owner")
+                conflict_detected = true
+            },
+            _ => panic("expected AlreadyClaimed error"),
+        },
+    }
+    assert(conflict_detected, "claiming another player's chunk must fail")
+
+    // Bob cannot unclaim Alice's chunk
+    var not_owner_detected = false
+    match store.unclaim(bob, pos) {
+        ok => panic("non-owner unclaim must fail"),
+        err(e) => match e {
+            UnclaimError.NotOwner { owner_uuid } => {
+                assert(owner_uuid == alice, "error should report alice as owner")
+                not_owner_detected = true
+            },
+            _ => panic("expected NotOwner error"),
+        },
+    }
+    assert(not_owner_detected, "non-owner unclaim must fail")
+
+    // Admin unclaim removes protection regardless of owner and refunds quota
+    match store.admin_unclaim(pos) {
+        ok => {},
+        err(_) => panic("admin unclaim should succeed"),
+    }
+    assert(store.owner_chunk_count(alice) == 0, "admin unclaim should free owner quota")
+    assert(can_explosion_break(store, pos), "unclaimed chunk should no longer be protected")
+}
+
+@test
+fn test_dimension_isolation_in_store() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+
+    let ow = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let nether = ChunkPos.new(DIM_NETHER, 0, 0)
+    let end_dim = ChunkPos.new(DIM_END, 0, 0)
+
+    try store.claim(alice, ow, 1000)
+
+    assert(not can_interact(store, bob, false, ow), "bob must be blocked in Overworld (0, 0)")
+    assert(can_interact(store, bob, false, nether), "Nether (0, 0) must remain unclaimed")
+    assert(can_interact(store, bob, false, end_dim), "End (0, 0) must remain unclaimed")
+
+    try store.claim(bob, nether, 1001)
+    assert(not can_interact(store, alice, false, nether), "alice must be blocked in bob's Nether chunk")
+}
+
+@test
+fn test_trust_untrust_and_admin_bypass() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let admin = String("uuid-admin")
+
+    let c1 = ChunkPos.new(DIM_OVERWORLD, 3, 4)
+    let c2 = ChunkPos.new(DIM_OVERWORLD, 3, 5)
+
+    try store.claim(alice, c1, 1000)
+
+    // Outsider denied, owner and admin allowed
+    assert(can_interact(store, alice, false, c1), "owner must be allowed")
+    assert(not can_interact(store, bob, false, c1), "untrusted player must be denied")
+    assert(can_interact(store, admin, true, c1), "admin bypass must be allowed")
+
+    // Cannot trust self
+    var self_trust_failed = false
+    match store.trust(alice, alice) {
+        ok => panic("trusting self must fail"),
+        err(e) => match e {
+            TrustError.CannotTrustSelf => self_trust_failed = true,
+            _ => panic("expected CannotTrustSelf error"),
+        },
+    }
+    assert(self_trust_failed, "trusting self must fail")
+
+    // Trust applies to existing chunks and future chunks claimed by the same owner
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trusting bob should succeed"),
+    }
+    assert(can_interact(store, bob, false, c1), "trusted player must be allowed in existing chunk")
+
+    try store.claim(alice, c2, 1001)
+    assert(can_interact(store, bob, false, c2), "trusted player must be allowed in newly claimed chunk")
+
+    // Untrust immediately revokes access across all chunks
+    match store.untrust(alice, bob) {
+        ok => {},
+        err(_) => panic("untrusting bob should succeed"),
+    }
+    assert(not can_interact(store, bob, false, c1), "untrusted player must lose access to c1 immediately")
+    assert(not can_interact(store, bob, false, c2), "untrusted player must lose access to c2 immediately")
+}
+
+@test
+fn test_border_and_explosion_protection() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+
+    let wild = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let alice_a = ChunkPos.new(DIM_OVERWORLD, 1, 0)
+    let alice_b = ChunkPos.new(DIM_OVERWORLD, 2, 0)
+    let bob_a = ChunkPos.new(DIM_OVERWORLD, 3, 0)
+
+    try store.claim(alice, alice_a, 1000)
+    try store.claim(alice, alice_b, 1001)
+    try store.claim(bob, bob_a, 1002)
+
+    assert(not can_border_affect(store, wild, alice_a), "wilderness must not affect claimed chunk")
+    assert(not can_border_affect(store, bob_a, alice_b), "different owner must not affect claimed chunk across border")
+    assert(can_border_affect(store, alice_a, alice_b), "same owner may affect own adjacent chunk")
+    assert(can_border_affect(store, alice_a, wild), "claimed chunk may affect adjacent wilderness")
+
+    assert(can_explosion_break(store, wild), "explosions may break blocks in wilderness")
+    assert(not can_explosion_break(store, alice_a), "explosions must not break blocks in claimed chunks")
+}
