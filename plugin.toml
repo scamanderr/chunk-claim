@@ -1,0 +1,11 @@
+id = "chunkclaim"
+version = "0.1.0"
+api_version = "1.0"
+
+capabilities = ["files"]
+
+[directory]
+summary = "Proteção de terrenos por chunk (16x16) simples, rápida e segura para servidores Survival em Calcite."
+category = "protection"
+tags = ["claim", "chunk", "protection", "survival", "smp"]
+license = "MIT"
