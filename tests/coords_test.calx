@@ -1,0 +1,60 @@
+import types.{
+    ChunkPos,
+    DIM_OVERWORLD,
+    DIM_NETHER,
+    DIM_END,
+    block_to_chunk_coord,
+    block_to_chunk,
+}
+
+@test
+fn test_positive_block_coords() {
+    assert(block_to_chunk_coord(0) == 0, "block 0 should map to chunk 0")
+    assert(block_to_chunk_coord(1) == 0, "block 1 should map to chunk 0")
+    assert(block_to_chunk_coord(15) == 0, "block 15 should map to chunk 0")
+    assert(block_to_chunk_coord(16) == 1, "block 16 should map to chunk 1")
+    assert(block_to_chunk_coord(31) == 1, "block 31 should map to chunk 1")
+    assert(block_to_chunk_coord(32) == 2, "block 32 should map to chunk 2")
+}
+
+@test
+fn test_negative_block_coords() {
+    assert(block_to_chunk_coord(-1) == -1, "block -1 should map to chunk -1")
+    assert(block_to_chunk_coord(-15) == -1, "block -15 should map to chunk -1")
+    assert(block_to_chunk_coord(-16) == -1, "block -16 should map to chunk -1")
+    assert(block_to_chunk_coord(-17) == -2, "block -17 should map to chunk -2")
+    assert(block_to_chunk_coord(-32) == -2, "block -32 should map to chunk -2")
+    assert(block_to_chunk_coord(-33) == -3, "block -33 should map to chunk -3")
+}
+
+@test
+fn test_chunk_boundaries() {
+    let origin = block_to_chunk(DIM_OVERWORLD, 0, 15)
+    assert(origin.chunk_x == 0 and origin.chunk_z == 0, "origin should be chunk (0, 0)")
+    assert(origin.min_block_x() == 0 and origin.max_block_x() == 15, "chunk 0 X bounds should be [0, 15]")
+    assert(origin.min_block_z() == 0 and origin.max_block_z() == 15, "chunk 0 Z bounds should be [0, 15]")
+
+    let neg_one = block_to_chunk(DIM_OVERWORLD, -1, -16)
+    assert(neg_one.chunk_x == -1 and neg_one.chunk_z == -1, "(-1, -16) should be chunk (-1, -1)")
+    assert(neg_one.min_block_x() == -16 and neg_one.max_block_x() == -1, "chunk -1 X bounds should be [-16, -1]")
+    assert(neg_one.min_block_z() == -16 and neg_one.max_block_z() == -1, "chunk -1 Z bounds should be [-16, -1]")
+
+    let neg_two = block_to_chunk(DIM_OVERWORLD, -17, -32)
+    assert(neg_two.chunk_x == -2 and neg_two.chunk_z == -2, "(-17, -32) should be chunk (-2, -2)")
+    assert(neg_two.min_block_x() == -32 and neg_two.max_block_x() == -17, "chunk -2 X bounds should be [-32, -17]")
+    assert(neg_two.min_block_z() == -32 and neg_two.max_block_z() == -17, "chunk -2 Z bounds should be [-32, -17]")
+}
+
+@test
+fn test_dimension_isolation() {
+    let overworld = block_to_chunk(DIM_OVERWORLD, 0, 0)
+    let nether = block_to_chunk(DIM_NETHER, 0, 0)
+    let end_dim = block_to_chunk(DIM_END, 0, 0)
+
+    assert(overworld != nether, "Overworld (0, 0) should differ from Nether (0, 0)")
+    assert(overworld != end_dim, "Overworld (0, 0) should differ from End (0, 0)")
+    assert(nether != end_dim, "Nether (0, 0) should differ from End (0, 0)")
+
+    let same = ChunkPos.from_block(DIM_OVERWORLD, 15, 15)
+    assert(overworld == same, "blocks in the same chunk and dimension should produce equal ChunkPos")
+}

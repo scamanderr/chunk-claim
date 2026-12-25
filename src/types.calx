@@ -1,0 +1,85 @@
+pub const CHUNK_SHIFT: i32 = 4
+pub const CHUNK_SIZE: i32 = 16
+pub const DEFAULT_MAX_CHUNKS: usize = 9
+pub const DENY_MESSAGE_COOLDOWN_MS: i64 = 1000
+
+// Standard Minecraft dimension identifiers
+pub const DIM_OVERWORLD: i32 = 0
+pub const DIM_NETHER: i32 = -1
+pub const DIM_END: i32 = 1
+
+// Immutable key identifying a chunk within a specific dimension
+pub struct ChunkPos {
+    pub dimension_id: i32
+    pub chunk_x: i32
+    pub chunk_z: i32
+}
+
+impl ChunkPos {
+    pub fn new(dimension_id: i32, chunk_x: i32, chunk_z: i32) -> ChunkPos {
+        return ChunkPos {
+            dimension_id: dimension_id,
+            chunk_x: chunk_x,
+            chunk_z: chunk_z,
+        }
+    }
+
+    pub fn from_block(dimension_id: i32, block_x: i32, block_z: i32) -> ChunkPos {
+        return block_to_chunk(dimension_id, block_x, block_z)
+    }
+
+    pub fn min_block_x(self) -> i32 {
+        return self.chunk_x << CHUNK_SHIFT
+    }
+
+    pub fn max_block_x(self) -> i32 {
+        return (self.chunk_x << CHUNK_SHIFT) + (CHUNK_SIZE - 1)
+    }
+
+    pub fn min_block_z(self) -> i32 {
+        return self.chunk_z << CHUNK_SHIFT
+    }
+
+    pub fn max_block_z(self) -> i32 {
+        return (self.chunk_z << CHUNK_SHIFT) + (CHUNK_SIZE - 1)
+    }
+
+    pub fn copy(self) -> ChunkPos {
+        return ChunkPos {
+            dimension_id: self.dimension_id,
+            chunk_x: self.chunk_x,
+            chunk_z: self.chunk_z,
+        }
+    }
+}
+
+// Protection metadata for a claimed chunk
+pub struct Claim {
+    pub owner_uuid: String
+    pub trusted: Set<String>
+    pub created_at: i64
+}
+
+impl Claim {
+    pub fn new(owner_uuid: own String, created_at: i64) -> Claim {
+        return Claim {
+            owner_uuid: owner_uuid,
+            trusted: Set.new(),
+            created_at: created_at,
+        }
+    }
+}
+
+// Converts a block coordinate (X or Z) to its chunk coordinate
+pub fn block_to_chunk_coord(block_coord: i32) -> i32 {
+    return block_coord >> CHUNK_SHIFT
+}
+
+// Converts a block position (dimension, x, z) into a ChunkPos
+pub fn block_to_chunk(dimension_id: i32, block_x: i32, block_z: i32) -> ChunkPos {
+    return ChunkPos {
+        dimension_id: dimension_id,
+        chunk_x: block_to_chunk_coord(block_x),
+        chunk_z: block_to_chunk_coord(block_z),
+    }
+}
