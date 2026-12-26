@@ -1,0 +1,281 @@
+// events.calx — Level 2 (Integration)
+// Protection event handlers for blocks and container/block interactions.
+// All authorization checks delegate strictly to permissions.calx in O(1).
+
+import types.{DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
+import store.{ClaimStore}
+import permissions.{can_interact}
+
+pub struct EventDecision {
+    pub cancelled: bool
+    pub action_bar_message: String?
+}
+
+impl EventDecision {
+    pub fn allow() -> EventDecision {
+        return EventDecision {
+            cancelled: false,
+            action_bar_message: none,
+        }
+    }
+
+    pub fn cancel_silent() -> EventDecision {
+        return EventDecision {
+            cancelled: true,
+            action_bar_message: none,
+        }
+    }
+
+    pub fn cancel_with_message(message: own String) -> EventDecision {
+        return EventDecision {
+            cancelled: true,
+            action_bar_message: some(message),
+        }
+    }
+}
+
+// Tracks per-player cooldowns so denied actions do not spam the action bar.
+pub struct DenyCooldownTracker {
+    pub cooldown_ms: i64
+    last_sent_ms: Map<String, i64>
+}
+
+impl DenyCooldownTracker {
+    pub fn new(cooldown_ms: i64) -> DenyCooldownTracker {
+        return DenyCooldownTracker {
+            cooldown_ms: cooldown_ms,
+            last_sent_ms: Map<String, i64>(),
+        }
+    }
+
+    pub fn with_default_cooldown() -> DenyCooldownTracker {
+        return DenyCooldownTracker.new(DENY_MESSAGE_COOLDOWN_MS)
+    }
+
+    pub fn should_notify(mut self, player_uuid: String, now_ms: i64) -> bool {
+        if let last = self.last_sent_ms.get(player_uuid) {
+            if (now_ms - last) < self.cooldown_ms {
+                return false
+            }
+        }
+
+        self.last_sent_ms.insert(player_uuid.copy(), now_ms)
+        return true
+    }
+
+    pub fn clear_player(mut self, player_uuid: String) {
+        _ = self.last_sent_ms.remove(player_uuid)
+    }
+}
+
+// Data-driven lookup table for protected interactable blocks and entities
+// Built once at startup and queried in O(1) for exact IDs plus a short family-suffix list
+pub struct InteractableRegistry {
+    exact_ids: Set<String>
+    family_suffixes: List<String>
+}
+
+impl InteractableRegistry {
+    pub fn default() -> InteractableRegistry {
+        var exact = Set<String>()
+
+        // Containers and item storage
+        let storage_ids = [
+            "chest",
+            "trapped_chest",
+            "copper_chest",
+            "barrel",
+            "shulker_box",
+            "hopper",
+            "dispenser",
+            "dropper",
+            "furnace",
+            "blast_furnace",
+            "smoker",
+            "brewing_stand",
+            "crafter",
+            "chiseled_bookshelf",
+            "decorated_pot",
+            "jukebox",
+            "lectern",
+        ]
+        for id in storage_ids {
+            exact.insert(String(id))
+        }
+
+        // Redstone components and interactive mechanisms
+        let redstone_ids = [
+            "lever",
+            "repeater",
+            "comparator",
+            "daylight_detector",
+            "note_block",
+            "bell",
+            "tnt",
+        ]
+        for id in redstone_ids {
+            exact.insert(String(id))
+        }
+
+        // Stateful world blocks and display entities
+        let stateful_ids = [
+            "beacon",
+            "anvil",
+            "chipped_anvil",
+            "damaged_anvil",
+            "composter",
+            "cauldron",
+            "water_cauldron",
+            "lava_cauldron",
+            "powder_snow_cauldron",
+            "respawn_anchor",
+            "campfire",
+            "soul_campfire",
+            "cake",
+            "dragon_egg",
+            "flower_pot",
+            "beehive",
+            "bee_nest",
+            "armor_stand",
+            "item_frame",
+            "glow_item_frame",
+        ]
+        for id in stateful_ids {
+            exact.insert(String(id))
+        }
+
+        // Variant families (wood types, dye colors, oxidation states)
+        var suffixes = List<String>()
+        let family_list = [
+            "_door",
+            "_trapdoor",
+            "_fence_gate",
+            "_button",
+            "_shulker_box",
+            "_bed",
+            "_sign",
+            "_hanging_sign",
+            "_candle",
+            "_candle_cake",
+            "_copper_chest",
+            "_copper_bulb",
+        ]
+        for suffix in family_list {
+            suffixes.push(String(suffix))
+        }
+
+        return InteractableRegistry {
+            exact_ids: exact,
+            family_suffixes: suffixes,
+        }
+    }
+
+    // Returns true if target_id (with or without "minecraft:" prefix) is protected
+    pub fn is_protected(self, target_id: String) -> bool {
+        let normalized = target_id.trim_prefix("minecraft:")
+        if self.exact_ids.contains(normalized) {
+            return true
+        }
+
+        for suffix in self.family_suffixes {
+            if normalized.ends_with(suffix) {
+                return true
+            }
+        }
+
+        return false
+    }
+}
+
+pub struct BlockEvent {
+    pub player_uuid: String
+    pub is_admin: bool
+    pub dimension_id: i32
+    pub block_x: i32
+    pub block_z: i32
+    pub now_ms: i64
+}
+
+pub struct InteractEvent {
+    pub player_uuid: String
+    pub is_admin: bool
+    pub dimension_id: i32
+    pub block_x: i32
+    pub block_z: i32
+    pub target_id: String
+    pub now_ms: i64
+}
+
+fn deny_with_cooldown(
+    cooldowns: mut DenyCooldownTracker,
+    player_uuid: String,
+    now_ms: i64,
+    message: own String,
+) -> EventDecision {
+    if cooldowns.should_notify(player_uuid, now_ms) {
+        return EventDecision.cancel_with_message(message)
+    }
+    return EventDecision.cancel_silent()
+}
+
+// Handles BlockBreak events in O(1)
+pub fn on_block_break(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    ev: BlockEvent,
+) -> EventDecision {
+    let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
+    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        ev.player_uuid,
+        ev.now_ms,
+        String("This chunk is protected. You cannot break blocks here."),
+    )
+}
+
+// Handles BlockPlace events in O(1)
+pub fn on_block_place(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    ev: BlockEvent,
+) -> EventDecision {
+    let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
+    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        ev.player_uuid,
+        ev.now_ms,
+        String("This chunk is protected. You cannot place blocks here."),
+    )
+}
+
+// Handles PlayerInteract events for containers, doors, redstone switches, and display entities
+pub fn on_player_interact(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    registry: InteractableRegistry,
+    ev: InteractEvent,
+) -> EventDecision {
+    if not registry.is_protected(ev.target_id) {
+        return EventDecision.allow()
+    }
+
+    let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
+    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        ev.player_uuid,
+        ev.now_ms,
+        String("This chunk is protected. You cannot interact here."),
+    )
+}

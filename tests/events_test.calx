@@ -1,0 +1,163 @@
+import chunkclaim.types.{ChunkPos, DIM_OVERWORLD}
+import chunkclaim.store.{ClaimStore, ClaimError}
+import chunkclaim.events.{
+    DenyCooldownTracker,
+    InteractableRegistry,
+    BlockEvent,
+    InteractEvent,
+    on_block_break,
+    on_block_place,
+    on_player_interact,
+}
+
+@test
+fn test_block_break_and_place_protection_with_cooldown() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    var cooldowns = DenyCooldownTracker.with_default_cooldown()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let admin = String("uuid-admin")
+
+    // Claim chunk (-1, -1) which covers blocks [-16, -1]
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, -1, -1), 1000)
+
+    // Owner is allowed
+    let owner_break = on_block_break(store, mut cooldowns, BlockEvent {
+        player_uuid: alice.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -1,
+        block_z: -16,
+        now_ms: 5000,
+    })
+    assert(not owner_break.cancelled, "owner must be allowed to break blocks")
+
+    // Outsider is blocked and receives action bar warning on first attempt
+    let bob_break_1 = on_block_break(store, mut cooldowns, BlockEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -5,
+        block_z: -5,
+        now_ms: 5000,
+    })
+    assert(bob_break_1.cancelled, "outsider break must be cancelled")
+    let first_msg = bob_break_1.action_bar_message else panic("first denial should send action bar message")
+    assert(first_msg.contains("protected"), "denial message should mention protection")
+
+    // Second attempt within 1000ms is cancelled silently (cooldown active)
+    let bob_place_fast = on_block_place(store, mut cooldowns, BlockEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -5,
+        block_z: -5,
+        now_ms: 5500,
+    })
+    assert(bob_place_fast.cancelled, "outsider place must be cancelled")
+    if let _ = bob_place_fast.action_bar_message {
+        panic("denial within cooldown must not send duplicate message")
+    }
+
+    // Attempt after cooldown expires sends message again
+    let bob_place_after = on_block_place(store, mut cooldowns, BlockEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -5,
+        block_z: -5,
+        now_ms: 6000,
+    })
+    assert(bob_place_after.cancelled, "outsider place after cooldown must still be cancelled")
+    if bob_place_after.action_bar_message == none {
+        panic("denial after cooldown should send message again")
+    }
+
+    // Admin bypasses protection
+    let admin_place = on_block_place(store, mut cooldowns, BlockEvent {
+        player_uuid: admin,
+        is_admin: true,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -5,
+        block_z: -5,
+        now_ms: 6100,
+    })
+    assert(not admin_place.cancelled, "admin must bypass block protection")
+}
+
+@test
+fn test_container_and_interactable_protection() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    var cooldowns = DenyCooldownTracker.with_default_cooldown()
+    let registry = InteractableRegistry.default()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, 0), 1000)
+
+    // Verify exact IDs, variant suffixes, and safe non-protected blocks
+    assert(registry.is_protected(String("minecraft:chest")), "chest must be protected")
+    assert(registry.is_protected(String("barrel")), "unprefixed barrel must be protected")
+    assert(registry.is_protected(String("minecraft:oak_trapdoor")), "trapdoor variant must be protected")
+    assert(registry.is_protected(String("minecraft:blue_shulker_box")), "colored shulker box must be protected")
+    assert(registry.is_protected(String("minecraft:red_bed")), "bed variant must be protected")
+    assert(registry.is_protected(String("minecraft:armor_stand")), "armor stand must be protected")
+    assert(not registry.is_protected(String("minecraft:ender_chest")), "ender chest is personal inventory and should not be blocked")
+    assert(not registry.is_protected(String("minecraft:stone")), "plain stone should not be treated as interactable")
+
+    // Outsider cannot open chest in claimed chunk
+    let chest_denied = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 3,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 1000,
+    })
+    assert(chest_denied.cancelled, "outsider must not open protected chest")
+
+    // Non-interactable block click is allowed
+    let stone_click = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 3,
+        block_z: 4,
+        target_id: String("minecraft:stone"),
+        now_ms: 2000,
+    })
+    assert(not stone_click.cancelled, "clicking non-interactable block should not be cancelled")
+
+    // After trust, bob can open chest immediately
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+    let chest_allowed = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 3,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 3000,
+    })
+    assert(not chest_allowed.cancelled, "trusted player must be allowed to open chest")
+
+    // After untrust, bob loses access immediately
+    match store.untrust(alice, bob) {
+        ok => {},
+        err(_) => panic("untrust should succeed"),
+    }
+    let chest_revoked = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob,
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 3,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 4000,
+    })
+    assert(chest_revoked.cancelled, "untrusted player must lose chest access immediately")
+}
