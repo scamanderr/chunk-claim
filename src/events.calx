@@ -1,10 +1,9 @@
-// events.calx — Level 2 (Integration)
-// Protection event handlers for blocks and container/block interactions.
-// All authorization checks delegate strictly to permissions.calx in O(1).
+// Protection event handlers for blocks and container/block interactions
+// All authorization checks delegate strictly to permissions.calx in O(1)
 
 import types.{DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
 import store.{ClaimStore}
-import permissions.{can_interact}
+import permissions.{can_interact, can_border_affect, can_explosion_break}
 
 pub struct EventDecision {
     pub cancelled: bool
@@ -277,5 +276,214 @@ pub fn on_player_interact(
         ev.player_uuid,
         ev.now_ms,
         String("This chunk is protected. You cannot interact here."),
+    )
+}
+
+pub struct BlockCoord {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+pub struct ExplosionEvent {
+    pub dimension_id: i32
+    pub affected_blocks: List<BlockCoord>
+}
+
+// Filters an explosion's affected blocks, keeping only blocks in unclaimed chunks
+pub fn filter_explosion_blocks(store: ClaimStore, ev: ExplosionEvent) -> List<BlockCoord> {
+    var allowed = List<BlockCoord>()
+    for block in ev.affected_blocks {
+        let pos = block_to_chunk(ev.dimension_id, block.x, block.z)
+        if can_explosion_break(store, pos) {
+            allowed.push(block)
+        }
+    }
+    return allowed
+}
+
+pub struct PistonEvent {
+    pub dimension_id: i32
+    pub piston_x: i32
+    pub piston_z: i32
+    pub dir_x: i32
+    pub dir_z: i32
+    pub moved_blocks: List<BlockCoord>
+}
+
+// Cancels piston extend/retract if any moved block's origin or destination crosses
+// into a claimed chunk with a different owner than the piston's chunk
+pub fn on_piston_move(store: ClaimStore, ev: PistonEvent) -> EventDecision {
+    let piston_chunk = block_to_chunk(ev.dimension_id, ev.piston_x, ev.piston_z)
+
+    // Check the piston head destination itself (handles empty-hand extend across a border)
+    let head_chunk = block_to_chunk(ev.dimension_id, ev.piston_x + ev.dir_x, ev.piston_z + ev.dir_z)
+    if not can_border_affect(store, piston_chunk, head_chunk) {
+        return EventDecision.cancel_silent()
+    }
+
+    for block in ev.moved_blocks {
+        let from_chunk = block_to_chunk(ev.dimension_id, block.x, block.z)
+        if not can_border_affect(store, piston_chunk, from_chunk) {
+            return EventDecision.cancel_silent()
+        }
+
+        let to_chunk = block_to_chunk(ev.dimension_id, block.x + ev.dir_x, block.z + ev.dir_z)
+        if not can_border_affect(store, piston_chunk, to_chunk) {
+            return EventDecision.cancel_silent()
+        }
+    }
+
+    return EventDecision.allow()
+}
+
+pub struct FluidFlowEvent {
+    pub dimension_id: i32
+    pub from_x: i32
+    pub from_z: i32
+    pub to_x: i32
+    pub to_z: i32
+}
+
+// Cancels water/lava flowing from wilderness or another player's claim into a claimed chunk
+pub fn on_fluid_flow(store: ClaimStore, ev: FluidFlowEvent) -> EventDecision {
+    let source_chunk = block_to_chunk(ev.dimension_id, ev.from_x, ev.from_z)
+    let target_chunk = block_to_chunk(ev.dimension_id, ev.to_x, ev.to_z)
+
+    if not can_border_affect(store, source_chunk, target_chunk) {
+        return EventDecision.cancel_silent()
+    }
+
+    return EventDecision.allow()
+}
+
+// Data-driven lookup table for passive animals, villagers, display entities, and storage vehicles
+// protected inside claimed chunks (hostile mobs remain attackable for self-defense)
+pub struct ProtectedEntityRegistry {
+    exact_ids: Set<String>
+    family_suffixes: List<String>
+}
+
+impl ProtectedEntityRegistry {
+    pub fn default() -> ProtectedEntityRegistry {
+        var exact = Set<String>()
+
+        let display_and_vehicle_ids = [
+            "armor_stand",
+            "item_frame",
+            "glow_item_frame",
+            "painting",
+            "chest_minecart",
+            "hopper_minecart",
+            "furnace_minecart",
+        ]
+        for id in display_and_vehicle_ids {
+            exact.insert(String(id))
+        }
+
+        let passive_mob_ids = [
+            "villager",
+            "wandering_trader",
+            "iron_golem",
+            "snow_golem",
+            "cow",
+            "mooshroom",
+            "sheep",
+            "pig",
+            "chicken",
+            "horse",
+            "donkey",
+            "mule",
+            "llama",
+            "trader_llama",
+            "camel",
+            "wolf",
+            "cat",
+            "ocelot",
+            "fox",
+            "rabbit",
+            "bee",
+            "parrot",
+            "axolotl",
+            "turtle",
+            "panda",
+            "sniffer",
+            "allay",
+            "armadillo",
+            "frog",
+            "goat",
+            "strider",
+        ]
+        for id in passive_mob_ids {
+            exact.insert(String(id))
+        }
+
+        var suffixes = List<String>()
+        let family_list = [
+            "_chest_boat",
+            "_chest_raft",
+        ]
+        for suffix in family_list {
+            suffixes.push(String(suffix))
+        }
+
+        return ProtectedEntityRegistry {
+            exact_ids: exact,
+            family_suffixes: suffixes,
+        }
+    }
+
+    pub fn is_protected(self, entity_id: String) -> bool {
+        let normalized = entity_id.trim_prefix("minecraft:")
+        if self.exact_ids.contains(normalized) {
+            return true
+        }
+
+        for suffix in self.family_suffixes {
+            if normalized.ends_with(suffix) {
+                return true
+            }
+        }
+
+        return false
+    }
+}
+
+pub struct EntityDamageEvent {
+    pub attacker_uuid: String?
+    pub attacker_is_admin: bool
+    pub dimension_id: i32
+    pub entity_x: i32
+    pub entity_z: i32
+    pub entity_id: String
+    pub now_ms: i64
+}
+
+// Protects passive mobs, villagers, item frames, and storage minecarts inside claimed chunks
+pub fn on_entity_damage(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    registry: ProtectedEntityRegistry,
+    ev: EntityDamageEvent,
+) -> EventDecision {
+    if not registry.is_protected(ev.entity_id) {
+        return EventDecision.allow()
+    }
+
+    let pos = block_to_chunk(ev.dimension_id, ev.entity_x, ev.entity_z)
+    if not store.is_claimed(pos) {
+        return EventDecision.allow()
+    }
+
+    let attacker_uuid = ev.attacker_uuid else return EventDecision.cancel_silent()
+    if can_interact(store, attacker_uuid, ev.attacker_is_admin, pos) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        attacker_uuid,
+        ev.now_ms,
+        String("This chunk is protected. You cannot harm entities here."),
     )
 }

@@ -3,11 +3,21 @@ import chunkclaim.store.{ClaimStore, ClaimError}
 import chunkclaim.events.{
     DenyCooldownTracker,
     InteractableRegistry,
+    ProtectedEntityRegistry,
     BlockEvent,
     InteractEvent,
+    BlockCoord,
+    ExplosionEvent,
+    PistonEvent,
+    FluidFlowEvent,
+    EntityDamageEvent,
     on_block_break,
     on_block_place,
     on_player_interact,
+    filter_explosion_blocks,
+    on_piston_move,
+    on_fluid_flow,
+    on_entity_damage,
 }
 
 @test
@@ -160,4 +170,171 @@ fn test_container_and_interactable_protection() ! ClaimError {
         now_ms: 4000,
     })
     assert(chest_revoked.cancelled, "untrusted player must lose chest access immediately")
+}
+
+@test
+fn test_explosion_border_filtering() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+
+    // Chunk (0, 0) covers [0, 15]; chunk (-1, 0) covers [-16, -1] (wilderness)
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, 0), 1000)
+
+    var affected = List<BlockCoord>()
+    affected.push(BlockCoord { x: -2, y: 64, z: 5 }) // wilderness
+    affected.push(BlockCoord { x: -1, y: 64, z: 5 }) // wilderness border
+    affected.push(BlockCoord { x: 0, y: 64, z: 5 })  // claimed border
+    affected.push(BlockCoord { x: 1, y: 64, z: 5 })  // claimed interior
+
+    let surviving = filter_explosion_blocks(store, ExplosionEvent {
+        dimension_id: DIM_OVERWORLD,
+        affected_blocks: affected,
+    })
+
+    assert(surviving.len() == 2, "only the 2 wilderness blocks should remain destructible")
+    assert(surviving[0].x == -2 and surviving[1].x == -1, "claimed blocks must be stripped from explosion")
+}
+
+@test
+fn test_piston_and_fluid_border_protection() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+
+    // Wilderness: (-1, 0) [-16..-1]
+    // Alice: (0, 0) [0..15] and (1, 0) [16..31]
+    // Bob: (2, 0) [32..47]
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, 0), 1000)
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 1, 0), 1001)
+    try store.claim(bob, ChunkPos.new(DIM_OVERWORLD, 2, 0), 1002)
+
+    // Piston outside pushing a block into Alice's chunk must be cancelled
+    var pushed = List<BlockCoord>()
+    pushed.push(BlockCoord { x: -1, y: 64, z: 0 })
+    let wild_push = on_piston_move(store, PistonEvent {
+        dimension_id: DIM_OVERWORLD,
+        piston_x: -2,
+        piston_z: 0,
+        dir_x: 1,
+        dir_z: 0,
+        moved_blocks: pushed,
+    })
+    assert(wild_push.cancelled, "wilderness piston pushing into claim must be cancelled")
+
+    // Sticky piston outside pulling a block out of Alice's chunk must be cancelled
+    var pulled = List<BlockCoord>()
+    pulled.push(BlockCoord { x: 0, y: 64, z: 0 })
+    let wild_pull = on_piston_move(store, PistonEvent {
+        dimension_id: DIM_OVERWORLD,
+        piston_x: -1,
+        piston_z: 0,
+        dir_x: -1,
+        dir_z: 0,
+        moved_blocks: pulled,
+    })
+    assert(wild_pull.cancelled, "wilderness sticky piston pulling from claim must be cancelled")
+
+    // Same-owner piston crossing between Alice's own adjacent chunks is allowed
+    var own_push = List<BlockCoord>()
+    own_push.push(BlockCoord { x: 15, y: 64, z: 0 })
+    let alice_push = on_piston_move(store, PistonEvent {
+        dimension_id: DIM_OVERWORLD,
+        piston_x: 14,
+        piston_z: 0,
+        dir_x: 1,
+        dir_z: 0,
+        moved_blocks: own_push,
+    })
+    assert(not alice_push.cancelled, "same-owner piston across own adjacent chunks must be allowed")
+
+    // Fluid flowing from wilderness or Bob's claim into Alice's claim must be cancelled
+    let wild_lava = on_fluid_flow(store, FluidFlowEvent {
+        dimension_id: DIM_OVERWORLD,
+        from_x: -1,
+        from_z: 4,
+        to_x: 0,
+        to_z: 4,
+    })
+    assert(wild_lava.cancelled, "lava from wilderness must stop at chunk border")
+
+    let bob_water = on_fluid_flow(store, FluidFlowEvent {
+        dimension_id: DIM_OVERWORLD,
+        from_x: 32,
+        from_z: 4,
+        to_x: 31,
+        to_z: 4,
+    })
+    assert(bob_water.cancelled, "fluid from another owner's claim must stop at border")
+
+    // Fluid flowing between Alice's own adjacent chunks is allowed
+    let alice_water = on_fluid_flow(store, FluidFlowEvent {
+        dimension_id: DIM_OVERWORLD,
+        from_x: 15,
+        from_z: 4,
+        to_x: 16,
+        to_z: 4,
+    })
+    assert(not alice_water.cancelled, "fluid flowing between same owner's chunks must be allowed")
+}
+
+@test
+fn test_passive_entity_and_item_frame_protection() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    var cooldowns = DenyCooldownTracker.with_default_cooldown()
+    let entities = ProtectedEntityRegistry.default()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, 0), 1000)
+
+    // Outsider cannot harm villager, item frame, or chest minecart inside claim
+    let villager_hit = on_entity_damage(store, mut cooldowns, entities, EntityDamageEvent {
+        attacker_uuid: some(bob.copy()),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        entity_x: 5,
+        entity_z: 5,
+        entity_id: String("minecraft:villager"),
+        now_ms: 1000,
+    })
+    assert(villager_hit.cancelled, "outsider must not harm villagers in claimed chunk")
+
+    let frame_explosion = on_entity_damage(store, mut cooldowns, entities, EntityDamageEvent {
+        attacker_uuid: none,
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        entity_x: 5,
+        entity_z: 5,
+        entity_id: String("minecraft:glow_item_frame"),
+        now_ms: 1500,
+    })
+    assert(frame_explosion.cancelled, "non-player damage to item frame in claim must be cancelled")
+
+    // Hostile mobs remain attackable by anyone inside a claim
+    let zombie_hit = on_entity_damage(store, mut cooldowns, entities, EntityDamageEvent {
+        attacker_uuid: some(bob.copy()),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        entity_x: 5,
+        entity_z: 5,
+        entity_id: String("minecraft:zombie"),
+        now_ms: 2000,
+    })
+    assert(not zombie_hit.cancelled, "hostile mobs must remain attackable in claimed chunks")
+
+    // Trusted player can interact/harm protected entities
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+    let trusted_hit = on_entity_damage(store, mut cooldowns, entities, EntityDamageEvent {
+        attacker_uuid: some(bob),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        entity_x: 5,
+        entity_z: 5,
+        entity_id: String("minecraft:chest_minecart"),
+        now_ms: 3000,
+    })
+    assert(not trusted_hit.cancelled, "trusted player must be allowed to break chest minecart")
 }
