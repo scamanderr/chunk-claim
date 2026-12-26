@@ -1,0 +1,113 @@
+import chunkclaim.types.{DIM_OVERWORLD, DIM_NETHER}
+import chunkclaim.store.{ClaimStore}
+import chunkclaim.commands.{
+    CommandContext,
+    handle_claim,
+    handle_unclaim,
+    handle_admin_unclaim,
+    handle_trust,
+    handle_untrust,
+    handle_claim_info,
+    handle_claim_list,
+}
+
+fn make_ctx(uuid: str, name: str, is_admin: bool, dim: i32, x: i32, z: i32) -> CommandContext {
+    return CommandContext {
+        sender_uuid: String(uuid),
+        sender_name: String(name),
+        is_admin: is_admin,
+        dimension_id: dim,
+        block_x: x,
+        block_z: z,
+        now: 1700000000,
+    }
+}
+
+@test
+fn test_claim_unclaim_and_list_commands() {
+    var store = ClaimStore.new(2)
+    let alice_0 = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 5, 10)
+    let alice_1 = make_ctx("uuid-alice", "Alice", false, DIM_NETHER, -1, -16)
+    let alice_2 = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 32, 0)
+
+    // Empty list before claiming
+    let empty_list = handle_claim_list(store, alice_0)
+    assert(empty_list.ok and not empty_list.mutated, "claim list should succeed without mutation")
+    assert(empty_list.message.contains("0/2"), "empty list should display 0/2 quota")
+
+    // Claim two chunks up to quota
+    let r1 = handle_claim(mut store, alice_0)
+    assert(r1.ok and r1.mutated, "first claim should succeed and mutate state")
+    assert(r1.message.contains("1/2"), "first claim should report 1/2 quota")
+
+    let r2 = handle_claim(mut store, alice_1)
+    assert(r2.ok and r2.mutated, "second claim in Nether should succeed")
+    assert(r2.message.contains("(-1, -1) [Nether]"), "negative block coords should map to chunk (-1, -1)")
+
+    // Third claim exceeds quota
+    let r3 = handle_claim(mut store, alice_2)
+    assert(not r3.ok and not r3.mutated, "claiming over quota must fail without mutation")
+    assert(r3.message.contains("2/2"), "quota error should show 2/2")
+
+    // List shows both chunks
+    let list_res = handle_claim_list(store, alice_0)
+    assert(list_res.ok and list_res.message.contains("(0, 0) [Overworld]"), "list should contain Overworld chunk")
+    assert(list_res.message.contains("(-1, -1) [Nether]"), "list should contain Nether chunk")
+
+    // Unclaim frees quota
+    let unclaim_res = handle_unclaim(mut store, alice_0)
+    assert(unclaim_res.ok and unclaim_res.mutated, "owner unclaim should succeed and mutate state")
+    assert(unclaim_res.message.contains("1/2"), "unclaim should report updated 1/2 quota")
+}
+
+@test
+fn test_trust_untrust_and_info_commands() {
+    var store = ClaimStore.with_default_limit()
+    let alice = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 0, 0)
+
+    // Info on wilderness chunk
+    let wild_info = handle_claim_info(store, alice)
+    assert(wild_info.ok and wild_info.message.contains("unclaimed"), "wilderness info should say unclaimed")
+
+    _ = handle_claim(mut store, alice)
+
+    // Trust self fails
+    let self_trust = handle_trust(mut store, alice, String("uuid-alice"), String("Alice"))
+    assert(not self_trust.ok and not self_trust.mutated, "self-trust must fail")
+
+    // Trust bob succeeds
+    let trust_bob = handle_trust(mut store, alice, String("uuid-bob"), String("Bob"))
+    assert(trust_bob.ok and trust_bob.mutated, "trusting bob should succeed")
+
+    // Info shows owner and trusted list
+    let claimed_info = handle_claim_info(store, alice)
+    assert(claimed_info.ok and claimed_info.message.contains("uuid-alice"), "info should include owner")
+    assert(claimed_info.message.contains("uuid-bob"), "info should include trusted player")
+
+    // Untrust bob succeeds
+    let untrust_bob = handle_untrust(mut store, alice, String("uuid-bob"), String("Bob"))
+    assert(untrust_bob.ok and untrust_bob.mutated, "untrusting bob should succeed")
+
+    // Untrusting again fails
+    let untrust_again = handle_untrust(mut store, alice, String("uuid-bob"), String("Bob"))
+    assert(not untrust_again.ok and not untrust_again.mutated, "untrusting non-trusted player must fail")
+}
+
+@test
+fn test_admin_unclaim_permission_and_execution() {
+    var store = ClaimStore.with_default_limit()
+    let alice = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 16, 16)
+    let bob = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 16, 16)
+    let admin = make_ctx("uuid-admin", "Admin", true, DIM_OVERWORLD, 16, 16)
+
+    _ = handle_claim(mut store, alice)
+
+    // Non-admin cannot run admin unclaim
+    let denied = handle_admin_unclaim(mut store, bob)
+    assert(not denied.ok and not denied.mutated, "non-admin must be denied admin unclaim")
+
+    // Admin removes alice's claim
+    let removed = handle_admin_unclaim(mut store, admin)
+    assert(removed.ok and removed.mutated, "admin unclaim should succeed and mutate state")
+    assert(store.owner_chunk_count(String("uuid-alice")) == 0, "alice quota should be freed")
+}
