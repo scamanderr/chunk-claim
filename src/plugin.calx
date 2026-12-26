@@ -52,7 +52,7 @@ import types.{
 }
 import store.{ClaimStore}
 import permissions.{can_border_affect, can_interact}
-import persistence.{deserialize_store, serialize_store}
+import codec.{deserialize_store, serialize_store}
 import commands.{
     CommandContext,
     handle_admin_unclaim,
