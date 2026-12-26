@@ -1,0 +1,226 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CALCITE_SDK_REF: v1.0.0
+
+jobs:
+  verify:
+    name: Run Tests & WASM Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Calcite SDK (${{ env.CALCITE_SDK_REF }})
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch "$CALCITE_SDK_REF" \
+            https://github.com/ellipog/calcite.git .calcite/repo
+          git -C .calcite/repo sparse-checkout set plugins/sdk plugins/api/v1
+
+      - name: Install LLD and Calx
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://calxlang.com/install.sh | sh
+          echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run all test suites
+        shell: bash
+        run: |
+          calx test tests/coords_test.calx
+          calx test tests/store_test.calx
+          calx test tests/persistence_test.calx
+          calx test tests/commands_test.calx
+          calx test tests/events_test.calx
+          calx test tests/lifecycle_test.calx
+
+      - name: Check WebAssembly target
+        shell: bash
+        run: calx check --target wasm32 src/plugin.calx
+
+  build-wasm:
+    name: Build WASM (universal)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Calcite SDK (${{ env.CALCITE_SDK_REF }})
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch "$CALCITE_SDK_REF" \
+            https://github.com/ellipog/calcite.git .calcite/repo
+          git -C .calcite/repo sparse-checkout set plugins/sdk plugins/api/v1
+
+      - name: Install LLD and Calx
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://calxlang.com/install.sh | sh
+          echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Compile plugin.wasm
+        shell: bash
+        run: |
+          mkdir -p build
+          calx build --target wasm32 --release src/plugin.calx -o build/plugin.wasm
+          ls -lh build/plugin.wasm
+
+      - name: Upload WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-wasm
+          path: build/plugin.wasm
+          if-no-files-found: error
+
+  build-native:
+    name: Build Native (${{ matrix.target }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-latest
+            output: linux-x64.so
+          - target: windows-x64
+            os: windows-latest
+            output: windows-x64.dll
+          - target: macos-arm64
+            os: macos-latest
+            output: macos-arm64.dylib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Calcite SDK (${{ env.CALCITE_SDK_REF }})
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch "$CALCITE_SDK_REF" \
+            https://github.com/ellipog/calcite.git .calcite/repo
+          git -C .calcite/repo sparse-checkout set plugins/sdk plugins/api/v1
+
+      - name: Install Calx (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://calxlang.com/install.sh | sh
+          echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Calx (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://calxlang.com/install.ps1 | iex
+          "$env:USERPROFILE\.calx\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$env:USERPROFILE\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compile native plugin (${{ matrix.output }})
+        shell: bash
+        run: |
+          mkdir -p build/native
+          calx build --plugin --release src/plugin.calx -o "build/native/${{ matrix.output }}"
+          ls -lh "build/native/${{ matrix.output }}"
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: build/native/${{ matrix.output }}
+          if-no-files-found: error
+
+  package-and-release:
+    name: Pack .calcite Bundle & Publish Release
+    needs: [build-wasm, build-native]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare bundle staging directory
+        shell: bash
+        run: |
+          mkdir -p build/chunkclaim/native
+          cp plugin.toml build/chunkclaim/plugin.toml
+
+      - name: Download WASM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-wasm
+          path: build/chunkclaim
+
+      - name: Download native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: build/chunkclaim/native
+          merge-multiple: true
+
+      - name: Verify staged bundle contents
+        shell: bash
+        run: |
+          ls -la build/chunkclaim
+          ls -la build/chunkclaim/native
+
+      - name: Download Calcite and pack chunkclaim.calcite
+        shell: bash
+        run: |
+          mkdir -p /tmp/calcite-packager
+          curl -fsSL https://calcitemc.com/download/archive/calcite-linux-x64.tar.gz \
+            | tar -xz -C /tmp/calcite-packager
+          CALCITE_BIN="$(find /tmp/calcite-packager -type f -name calcite -executable | head -n 1)"
+          if [ -z "$CALCITE_BIN" ]; then
+            echo "Error: calcite executable not found in archive" >&2
+            exit 1
+          fi
+          "$CALCITE_BIN" --pack-plugin build/chunkclaim
+          test -s build/chunkclaim.calcite
+          (cd build && sha256sum chunkclaim.calcite > chunkclaim.calcite.sha256)
+          ls -lh build/chunkclaim.calcite
+          cat build/chunkclaim.calcite.sha256
+
+      - name: Upload packed bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunkclaim-bundle
+          path: |
+            build/chunkclaim.calcite
+            build/chunkclaim.calcite.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              build/chunkclaim.calcite \
+              build/chunkclaim.calcite.sha256 \
+              --clobber
+          else
+            gh release create "$TAG" \
+              build/chunkclaim.calcite \
+              build/chunkclaim.calcite.sha256 \
+              --title "Chunk Claim $TAG" \
+              --generate-notes
+          fi

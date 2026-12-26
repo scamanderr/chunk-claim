@@ -20,7 +20,15 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
 
 ## Installation (Calcite 1.0.0 / Minecraft 26.4.1)
 
-1. Copy `chunkclaim.wasm` (cross-platform: Windows, Linux, macOS) **or** the native library (`chunkclaim.dll` / `libchunkclaim.so` / `libchunkclaim.dylib`) into your server's `plugins/` folder.
+### Recommended: Cross-Platform Bundle (`.calcite`)
+
+1. Download `chunkclaim.calcite` from the [Releases](https://github.com/scamanderr/chunk-claim/releases) page.
+2. Drop `chunkclaim.calcite` into your server's `plugins/` folder (works on Windows, Linux, and macOS via sandboxed `plugin.wasm`, with optional native binaries included for `trusted-plugins`).
+3. Start the server.
+
+### Manual / Standalone Build
+
+1. Copy `plugin.wasm` (renamed to `chunkclaim.wasm`) **or** the native library (`chunkclaim.dll` / `libchunkclaim.so` / `libchunkclaim.dylib`) into your server's `plugins/` folder.
 2. Copy `plugin.toml` beside it as `plugins/chunkclaim.toml`.
 3. Start the server.
 
@@ -48,10 +56,17 @@ max_chunks_per_player = 9
 
 ```bash
 # Cross-platform WebAssembly release build (recommended for distribution)
-calx build --target wasm32 --release src/plugin.calx -o build/chunkclaim.wasm
+calx build --target wasm32 --release src/plugin.calx -o build/chunkclaim/plugin.wasm
 
-# Native release build for the current OS
-calx build --plugin --release src/plugin.calx -o build/chunkclaim.dll
+# Optional native release build for the current OS
+# Linux x64:   build/chunkclaim/native/linux-x64.so
+# Windows x64: build/chunkclaim/native/windows-x64.dll
+# macOS arm64: build/chunkclaim/native/macos-arm64.dylib
+calx build --plugin --release src/plugin.calx -o build/chunkclaim/native/windows-x64.dll
+
+# Stage plugin.toml and pack the cross-platform .calcite bundle
+cp plugin.toml build/chunkclaim/plugin.toml
+calcite --pack-plugin build/chunkclaim
 ```
 
 ## Running Tests

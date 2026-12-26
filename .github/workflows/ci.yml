@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CALCITE_SDK_REF: v1.0.0
+
+jobs:
+  test-and-check:
+    name: Test & Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Calcite SDK (${{ env.CALCITE_SDK_REF }})
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch "$CALCITE_SDK_REF" \
+            https://github.com/ellipog/calcite.git .calcite/repo
+          git -C .calcite/repo sparse-checkout set plugins/sdk plugins/api/v1
+
+      - name: Install LLD and Calx
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://calxlang.com/install.sh | sh
+          echo "$HOME/.calx/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          calx --version
+          wasm-ld --version || true
+
+      - name: Run unit and lifecycle tests
+        shell: bash
+        run: |
+          calx test tests/coords_test.calx
+          calx test tests/store_test.calx
+          calx test tests/persistence_test.calx
+          calx test tests/commands_test.calx
+          calx test tests/events_test.calx
+          calx test tests/lifecycle_test.calx
+
+      - name: Check and build WebAssembly target
+        shell: bash
+        run: |
+          mkdir -p build
+          calx check --target wasm32 src/plugin.calx
+          calx build --target wasm32 --release src/plugin.calx -o build/plugin.wasm
+          ls -lh build/plugin.wasm
+
+      - name: Build native Linux target
+        shell: bash
+        run: |
+          mkdir -p build
+          calx build --plugin --release src/plugin.calx -o build/linux-x64.so
+          ls -lh build/linux-x64.so
