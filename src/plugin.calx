@@ -1,0 +1,725 @@
+import calcite.abi
+import calcite.{
+    AbiError,
+    BlockPos,
+    CALL_KIND_PROVIDER,
+    DATA_OWNER_GLOBAL,
+    Entity,
+    FACE_EAST,
+    FACE_NORTH,
+    FACE_SOUTH,
+    FACE_WEST,
+    FLUID_SPREAD_CALL_SIZE,
+    FluidSpreadCall,
+    GlobalCtx,
+    LIFETIME_SAVED,
+    PROVIDER_FLUID_RULES,
+    PROVIDER_FLUID_RULES_OP_SPREAD,
+    PROVIDER_MODE_WRAP,
+    Player,
+    RegionCtx,
+    RegistryEntry,
+    STATUS_NOT_FOUND,
+    Uuid,
+    World,
+}
+import std.bytes.{put_u32_le, u32_le}
+import std.math.{cos, sin}
+import calcite.attrs.{Access, Owner, Priority, config, on, permission, plugin, save, session}
+import calcite.kit.{
+    CommandInput,
+    Event,
+    Part,
+    Text,
+    arg_spec,
+    arg_text,
+    command_spec,
+    decode_record,
+    encode_record,
+    is_command,
+    reply,
+}
+import std.nbt.{Tag}
+
+import types.{
+    DEFAULT_MAX_CHUNKS,
+    DENY_MESSAGE_COOLDOWN_MS,
+    DIM_END,
+    DIM_NETHER,
+    DIM_OVERWORLD,
+    block_to_chunk,
+}
+import store.{ClaimStore}
+import permissions.{can_border_affect, can_interact}
+import persistence.{deserialize_store, serialize_store}
+import commands.{
+    CommandContext,
+    handle_admin_unclaim,
+    handle_claim,
+    handle_claim_info,
+    handle_claim_list,
+    handle_trust,
+    handle_unclaim,
+    handle_untrust,
+}
+import events.{
+    BlockCoord,
+    BlockEvent,
+    DenyCooldownTracker,
+    EntityDamageEvent,
+    ExplosionEvent,
+    FluidFlowEvent,
+    InteractEvent,
+    InteractableRegistry,
+    ProtectedEntityRegistry,
+    filter_explosion_blocks,
+    on_block_break,
+    on_block_place,
+    on_entity_damage,
+    on_fluid_flow,
+    on_player_interact,
+}
+
+const CLAIMS_DATA_KEY: str = "chunkclaim:claims_v1"
+
+@plugin(id: "chunkclaim", name: "Chunk Claim", version: "0.1.0")
+pub struct ChunkClaim {
+    config: Config
+    use_claims: UseClaims
+    admin_claims: AdminClaims
+    saved: SavedClaims
+    cooldown: DenyCooldown
+    commands: Commands
+    fluid_guard: FluidGuard
+    on_block_break_ev: OnBlockBreakEv
+    on_block_place_ev: OnBlockPlaceEv
+    on_interact_block_ev: OnInteractBlockEv
+    on_interact_entity_ev: OnInteractEntityEv
+    on_player_use_item_ev: OnPlayerUseItemEv
+    on_explosion_ev: OnExplosionEv
+    on_piston_move_ev: OnPistonMoveEv
+    on_block_physics_ev: OnBlockPhysicsEv
+    on_player_attack_entity_ev: OnPlayerAttackEntityEv
+    on_entity_damage_ev: OnEntityDamageEv
+}
+
+@config
+pub struct Config {
+    pub max_chunks_per_player: i32 = 9
+}
+
+@permission("chunkclaim.use")
+pub struct UseClaims {}
+
+@permission("chunkclaim.admin", default: Access.Op)
+pub struct AdminClaims {}
+
+// Global host-managed atomic persistence record storing serialized claims
+@save(per: Owner.Global)
+pub struct SavedClaims {
+    pub payload: String = ""
+}
+
+// Per-player action-bar deny cooldown stored in Calcite's session storage
+@session(per: Owner.Player)
+pub struct DenyCooldown {
+    pub last_sent_ms: i64 = 0
+}
+
+fn uuid_to_string(u: Uuid) -> String {
+    return "{u.most}:{u.least}"
+}
+
+fn world_dimension_id(ctx: RegionCtx, world: World) -> i32 ! AbiError {
+    let name = try ctx.world_name(world)
+    if name == "minecraft:the_nether" or name.contains("nether") {
+        return DIM_NETHER
+    }
+    if name == "minecraft:the_end" or name.contains("end") {
+        return DIM_END
+    }
+    return DIM_OVERWORLD
+}
+
+fn floor_coord(v: f64) -> i32 {
+    return i32.saturate(v.floor())
+}
+
+fn block_id_from_state(state_name: String) -> String {
+    let (id, _) = state_name.split_once("[") ?? (state_name.copy(), String())
+    return id
+}
+
+fn max_chunks(ctx: RegionCtx) -> usize ! AbiError {
+    let cfg = try Config.get(ctx)
+    if cfg.max_chunks_per_player <= 0 {
+        return DEFAULT_MAX_CHUNKS
+    }
+    return usize.wrap(cfg.max_chunks_per_player)
+}
+
+fn load_claim_store(ctx: RegionCtx) -> ClaimStore ! AbiError {
+    let limit = try max_chunks(ctx)
+    let bytes = match ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY)) {
+        ok(b) => b,
+        err(e) => {
+            if e.code == STATUS_NOT_FOUND {
+                return ClaimStore.new(limit)
+            }
+            fail e
+        },
+    }
+    if bytes.is_empty() {
+        return ClaimStore.new(limit)
+    }
+    let ok(record) = decode_record<SavedClaims>(bytes) else return ClaimStore.new(limit)
+    if record.payload.is_empty() {
+        return ClaimStore.new(limit)
+    }
+    return match deserialize_store(record.payload, limit) {
+        ok(s) => s,
+        err(_) => ClaimStore.new(limit),
+    }
+}
+
+fn save_claim_store(ctx: RegionCtx, store: ClaimStore) ! AbiError {
+    let record = SavedClaims { payload: serialize_store(store) }
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY), encode_record(record))
+}
+
+fn notify_denied(ctx: RegionCtx, p: Player, message: String) ! AbiError {
+    let now = try ctx.server_now_millis()
+    var cd = try DenyCooldown.of(ctx, p)
+    if (now - cd.last_sent_ms) < DENY_MESSAGE_COOLDOWN_MS {
+        return
+    }
+    cd.last_sent_ms = now
+    try cd.put(ctx, p)
+    try ctx.player_send(p, try Text.plain(message).component(ctx), true)
+}
+
+fn is_admin(ctx: RegionCtx, p: Player) -> bool ! AbiError {
+    return try AdminClaims.check(ctx, p)
+}
+
+fn make_command_ctx(ctx: RegionCtx, p: Player) -> CommandContext ! AbiError {
+    let loc = try ctx.player_location(p)
+    let dim = try world_dimension_id(ctx, World { raw: loc.world })
+    return CommandContext {
+        sender_uuid: uuid_to_string(try ctx.player_uuid(p)),
+        sender_name: try ctx.player_name(p),
+        is_admin: try is_admin(ctx, p),
+        dimension_id: dim,
+        block_x: floor_coord(loc.x),
+        block_z: floor_coord(loc.z),
+        now: try ctx.server_now_millis(),
+    }
+}
+
+fn resolve_player_uuid(ctx: RegionCtx, name: String) -> (String, String)? ! AbiError {
+    if let ok(p) = ctx.player_by_name(name) {
+        return some((uuid_to_string(try ctx.player_uuid(p)), try ctx.player_name(p)))
+    }
+    let target_lower = name.to_lower_root()
+    let players = try ctx.server_players()
+    for info in players {
+        let p = Player { raw: info.player }
+        if let ok(pname) = ctx.player_name(p) {
+            if pname.to_lower_root() == target_lower {
+                if let ok(u) = ctx.player_uuid(p) {
+                    return some((uuid_to_string(u), pname))
+                }
+            }
+        }
+    }
+    return none
+}
+
+fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
+    var store = try load_claim_store(ctx)
+    let cctx = try make_command_ctx(ctx, p)
+
+    let response = if cmd.command == "unclaim" {
+        handle_unclaim(mut store, cctx)
+    } else if cmd.command == "trust" {
+        let target_name = (try arg_text(cmd, "player")) ?? String()
+        if target_name.is_empty() {
+            fail Text.plain(String("Usage: /trust <player>"))
+        }
+        let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
+            fail Text.plain("Player '{target_name}' must be online to trust.")
+        }
+        handle_trust(mut store, cctx, target_uuid, resolved_name)
+    } else if cmd.command == "untrust" {
+        let target_name = (try arg_text(cmd, "player")) ?? String()
+        if target_name.is_empty() {
+            fail Text.plain(String("Usage: /untrust <player>"))
+        }
+        let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
+            fail Text.plain("Player '{target_name}' must be online to untrust.")
+        }
+        handle_untrust(mut store, cctx, target_uuid, resolved_name)
+    } else {
+        // /claim [info | list | admin unclaim]
+        let sub = ((try arg_text(cmd, "sub")) ?? String()).to_lower_root()
+        if sub.is_empty() {
+            handle_claim(mut store, cctx)
+        } else if sub == "info" {
+            handle_claim_info(store, cctx)
+        } else if sub == "list" {
+            handle_claim_list(store, cctx)
+        } else if sub == "admin" {
+            let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
+            if action == "unclaim" {
+                handle_admin_unclaim(mut store, cctx)
+            } else {
+                fail Text.plain(String("Usage: /claim admin unclaim"))
+            }
+        } else {
+            fail Text.plain(String("Usage: /claim [info|list|admin unclaim]"))
+        }
+    }
+
+    if response.mutated {
+        try save_claim_store(ctx, store)
+    }
+
+    if not response.ok {
+        fail Text.plain(response.message)
+    }
+
+    try reply(ctx, Text.plain(response.message), false)
+}
+
+pub struct Commands {}
+
+impl Part for Commands {
+    fn part_load(ctx: GlobalCtx) ! AbiError {
+        let sub_arg = arg_spec("sub", "word", LinkedMap<String, Tag>(), false)
+        let action_arg = arg_spec("action", "word", LinkedMap<String, Tag>(), false)
+        let player_arg = arg_spec("player", "word", LinkedMap<String, Tag>(), false)
+
+        _ = try ctx.command_register(command_spec(
+            [String("claim")],
+            [sub_arg, action_arg],
+            0,
+            "chunkclaim.use",
+            "region",
+        ))
+        _ = try ctx.command_register(command_spec(
+            [String("unclaim")],
+            List<Tag>(),
+            -1,
+            "chunkclaim.use",
+            "region",
+        ))
+        _ = try ctx.command_register(command_spec(
+            [String("trust")],
+            [player_arg.copy()],
+            -1,
+            "chunkclaim.use",
+            "region",
+        ))
+        _ = try ctx.command_register(command_spec(
+            [String("untrust")],
+            [player_arg],
+            -1,
+            "chunkclaim.use",
+            "region",
+        ))
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        if not is_command(kind) { return none }
+        let ok(cmd) = CommandInput.read(data) else return none
+        let p = cmd.sender.player() else return none
+        let ctx = RegionCtx { token: token }
+        if let err(text) = run_command(ctx, cmd, p) {
+            if let err(e) = reply(ctx, text, true) { return some(e.code) }
+        }
+        return some(0)
+    }
+}
+
+// Intercepts water and lava spreading via Calcite's fluid_rules provider so fluids
+// cannot flow or form source blocks across chunk borders into protected claims
+pub struct FluidGuard {}
+
+impl Part for FluidGuard {
+    fn part_load(ctx: GlobalCtx) ! AbiError {
+        let spread_mask = 1u32 << PROVIDER_FLUID_RULES_OP_SPREAD
+        for fluid_id in ["minecraft:water", "minecraft:lava"] {
+            let claim = try ctx.provider_claim(PROVIDER_FLUID_RULES, String(fluid_id), PROVIDER_MODE_WRAP, 0)
+            try ctx.provider_claim_ops(claim, spread_mask)
+        }
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        if kind != CALL_KIND_PROVIDER { return none }
+        if data.len() < 4 + FLUID_SPREAD_CALL_SIZE { return none }
+        if u32_le(data, 0) != PROVIDER_FLUID_RULES_OP_SPREAD { return none }
+
+        let call = FluidSpreadCall.read(data, 4)
+        let ctx = RegionCtx { token: token }
+
+        if let ok(dim) = world_dimension_id(ctx, World { raw: call.world }) {
+            if let ok(store) = load_claim_store(ctx) {
+                let decision = on_fluid_flow(store, FluidFlowEvent {
+                    dimension_id: dim,
+                    from_x: call.x,
+                    from_z: call.z,
+                    to_x: call.to_x,
+                    to_z: call.to_z,
+                })
+                if decision.cancelled {
+                    var skip = List<u8>()
+                    put_u32_le(mut skip, 1u32)
+                    return some(abi.invocation_output(token, skip))
+                }
+            }
+        }
+
+        var next_out = List<u8>()
+        let called = abi.provider_call_next(token, target, data, mut next_out)
+        if called < 0 { return some(called) }
+        return some(abi.invocation_output(token, next_out))
+    }
+}
+
+fn is_restricted_use_item(item_id: String) -> bool {
+    let id = item_id.trim_prefix("minecraft:")
+    if id == "flint_and_steel" or id == "fire_charge" or id == "bone_meal" or id == "end_crystal" {
+        return true
+    }
+    if id.ends_with("_bucket") or id == "bucket" or id.ends_with("_spawn_egg") {
+        return true
+    }
+    if id.ends_with("_minecart") or id == "minecart" or id.ends_with("_boat") or id.ends_with("_raft") {
+        return true
+    }
+    return false
+}
+
+fn held_item_id(e: Event) -> String? {
+    let Tag.Compound(stack) = e.fields.find("item") else return none
+    let Tag.String(id) = stack.find("id") else return none
+    return some(id.copy())
+}
+
+fn adjacent_for_face(bp: BlockPos, face: u32) -> BlockPos {
+    if face == FACE_NORTH { return BlockPos { x: bp.x, y: bp.y, z: bp.z - 1 } }
+    if face == FACE_SOUTH { return BlockPos { x: bp.x, y: bp.y, z: bp.z + 1 } }
+    if face == FACE_WEST { return BlockPos { x: bp.x - 1, y: bp.y, z: bp.z } }
+    if face == FACE_EAST { return BlockPos { x: bp.x + 1, y: bp.y, z: bp.z } }
+    return bp
+}
+
+// Protection event listeners
+
+@on("block_break", priority: Priority.Early)
+pub fn on_block_break_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let bp = e.get<BlockPos>("pos") else return
+    let loc = try ctx.player_location(p)
+    let dim = try world_dimension_id(ctx, World { raw: loc.world })
+    let store = try load_claim_store(ctx)
+    var dummy_cd = DenyCooldownTracker.new(0)
+
+    let decision = on_block_break(store, mut dummy_cd, BlockEvent {
+        player_uuid: uuid_to_string(try ctx.player_uuid(p)),
+        is_admin: try is_admin(ctx, p),
+        dimension_id: dim,
+        block_x: bp.x,
+        block_z: bp.z,
+        now_ms: try ctx.server_now_millis(),
+    })
+
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
+        if let msg = decision.action_bar_message {
+            try notify_denied(ctx, p, msg)
+        }
+    }
+}
+
+@on("block_place", priority: Priority.Early)
+pub fn on_block_place_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let bp = e.get<BlockPos>("pos") else return
+    let loc = try ctx.player_location(p)
+    let dim = try world_dimension_id(ctx, World { raw: loc.world })
+    let store = try load_claim_store(ctx)
+    var dummy_cd = DenyCooldownTracker.new(0)
+
+    let decision = on_block_place(store, mut dummy_cd, BlockEvent {
+        player_uuid: uuid_to_string(try ctx.player_uuid(p)),
+        is_admin: try is_admin(ctx, p),
+        dimension_id: dim,
+        block_x: bp.x,
+        block_z: bp.z,
+        now_ms: try ctx.server_now_millis(),
+    })
+
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
+        if let msg = decision.action_bar_message {
+            try notify_denied(ctx, p, msg)
+        }
+    }
+}
+
+@on("player_interact_block", priority: Priority.Early)
+pub fn on_interact_block_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let bp = e.get<BlockPos>("pos") else return
+    let loc = try ctx.player_location(p)
+    let world = World { raw: loc.world }
+    let dim = try world_dimension_id(ctx, world)
+    let player_uuid = uuid_to_string(try ctx.player_uuid(p))
+    let admin = try is_admin(ctx, p)
+    let store = try load_claim_store(ctx)
+
+    // Block buckets, fire starters, spawn eggs, and placement items targeting either the
+    // clicked block or its adjacent face block inside a protected chunk
+    if let item_id = held_item_id(e) {
+        if is_restricted_use_item(item_id) {
+            let clicked_chunk = block_to_chunk(dim, bp.x, bp.z)
+            let face = e.get<u32>("face") ?? 1u32
+            let adj = adjacent_for_face(bp, face)
+            let adj_chunk = block_to_chunk(dim, adj.x, adj.z)
+            if not can_interact(store, player_uuid, admin, clicked_chunk) or not can_interact(store, player_uuid, admin, adj_chunk) {
+                try Event.cancel(ctx, true)
+                try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+                return
+            }
+        }
+    }
+
+    let state = try ctx.block_get(world, bp)
+    let target_id = block_id_from_state(try ctx.block_state_name(state))
+
+    let registry = InteractableRegistry.default()
+    var dummy_cd = DenyCooldownTracker.new(0)
+
+    let decision = on_player_interact(store, mut dummy_cd, registry, InteractEvent {
+        player_uuid: player_uuid,
+        is_admin: admin,
+        dimension_id: dim,
+        block_x: bp.x,
+        block_z: bp.z,
+        target_id: target_id,
+        now_ms: try ctx.server_now_millis(),
+    })
+
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
+        if let msg = decision.action_bar_message {
+            try notify_denied(ctx, p, msg)
+        }
+    }
+}
+
+@on("player_interact_entity", priority: Priority.Early)
+pub fn on_interact_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let entity_raw = e.get<u64>("entity") else return
+    let entity = Entity { raw: entity_raw }
+    let snap = try ctx.entity_snapshot(entity)
+    let entity_id = try ctx.id_name(RegistryEntry { raw: snap.kind })
+    let registry = ProtectedEntityRegistry.default()
+    if not registry.is_protected(entity_id) {
+        return
+    }
+
+    let world = try ctx.entity_world(entity)
+    let dim = try world_dimension_id(ctx, world)
+    let pos = block_to_chunk(dim, floor_coord(snap.x), floor_coord(snap.z))
+    let store = try load_claim_store(ctx)
+
+    if not can_interact(store, uuid_to_string(try ctx.player_uuid(p)), try is_admin(ctx, p), pos) {
+        try Event.cancel(ctx, true)
+        try notify_denied(ctx, p, String("This chunk is protected. You cannot interact with entities here."))
+    }
+}
+
+// Blocks BucketItem.use() and similar item-use fallbacks (player_use_item) when the player
+// stands inside or aims within reach (5 blocks) of a protected chunk they cannot interact with
+@on("player_use_item", priority: Priority.Early)
+pub fn on_player_use_item_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let item_id = held_item_id(e) else return
+    if not is_restricted_use_item(item_id) {
+        return
+    }
+
+    let loc = try ctx.player_location(p)
+    let dim = try world_dimension_id(ctx, World { raw: loc.world })
+    let player_uuid = uuid_to_string(try ctx.player_uuid(p))
+    let admin = try is_admin(ctx, p)
+    let store = try load_claim_store(ctx)
+
+    // Check the player's current chunk first.
+    let feet_chunk = block_to_chunk(dim, floor_coord(loc.x), floor_coord(loc.z))
+    if not can_interact(store, player_uuid, admin, feet_chunk) {
+        try Event.cancel(ctx, true)
+        try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+        return
+    }
+
+    // Ray-step up to 5 blocks along the player's horizontal look vector to catch border bucket use
+    let yaw_rad = f64(loc.yaw) * 0.017453292519943295
+    let pitch_rad = f64(loc.pitch) * 0.017453292519943295
+    let horiz = cos(pitch_rad)
+    let dx = -sin(yaw_rad) * horiz
+    let dz = cos(yaw_rad) * horiz
+
+    for step in 1..6 {
+        let dist = f64(step)
+        let target_x = floor_coord(loc.x + dx * dist)
+        let target_z = floor_coord(loc.z + dz * dist)
+        let target_chunk = block_to_chunk(dim, target_x, target_z)
+        if not can_interact(store, player_uuid, admin, target_chunk) {
+            try Event.cancel(ctx, true)
+            try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+            return
+        }
+    }
+}
+
+@on("explosion", priority: Priority.Early)
+pub fn on_explosion_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let world_raw = e.get<u64>("world") else return
+    let blocks = e.get<List<BlockPos>>("blocks") else return
+    let dim = try world_dimension_id(ctx, World { raw: world_raw })
+    let store = try load_claim_store(ctx)
+
+    var coords = List<BlockCoord>()
+    for b in blocks {
+        coords.push(BlockCoord { x: b.x, y: b.y, z: b.z })
+    }
+
+    let allowed = filter_explosion_blocks(store, ExplosionEvent {
+        dimension_id: dim,
+        affected_blocks: coords,
+    })
+
+    if allowed.len() != blocks.len() {
+        var remaining = List<BlockPos>()
+        for b in allowed {
+            remaining.push(BlockPos { x: b.x, y: b.y, z: b.z })
+        }
+        var ev_mut = e.copy()
+        try ev_mut.set(ctx, "blocks", remaining)
+    }
+}
+
+@on("piston_move", priority: Priority.Early)
+pub fn on_piston_move_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let world_raw = e.get<u64>("world") else return
+    let piston_pos = e.get<BlockPos>("pos") else return
+    let affected = e.get<List<BlockPos>>("affected") else return
+    let dim = try world_dimension_id(ctx, World { raw: world_raw })
+    let store = try load_claim_store(ctx)
+
+    let piston_chunk = block_to_chunk(dim, piston_pos.x, piston_pos.z)
+    for bp in affected {
+        let target_chunk = block_to_chunk(dim, bp.x, bp.z)
+        if not can_border_affect(store, piston_chunk, target_chunk) {
+            try Event.cancel(ctx, true)
+            return
+        }
+    }
+}
+
+@on("block_physics", priority: Priority.Early)
+pub fn on_block_physics_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let world_raw = e.get<u64>("world") else return
+    let pos = e.get<BlockPos>("pos") else return
+    let source = e.get<BlockPos>("source") else return
+    let state = e.get<u32>("state") else return
+
+    let block_id = block_id_from_state(try ctx.block_state_name(state))
+    if not (block_id.contains("water") or block_id.contains("lava")) {
+        return
+    }
+
+    let dim = try world_dimension_id(ctx, World { raw: world_raw })
+    let store = try load_claim_store(ctx)
+
+    let decision = on_fluid_flow(store, FluidFlowEvent {
+        dimension_id: dim,
+        from_x: source.x,
+        from_z: source.z,
+        to_x: pos.x,
+        to_z: pos.z,
+    })
+
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
+    }
+}
+
+@on("player_attack_entity", priority: Priority.Early)
+pub fn on_player_attack_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let entity_raw = e.get<u64>("entity") else return
+    let entity = Entity { raw: entity_raw }
+    let snap = try ctx.entity_snapshot(entity)
+    let entity_id = try ctx.id_name(RegistryEntry { raw: snap.kind })
+    let world = try ctx.entity_world(entity)
+    let dim = try world_dimension_id(ctx, world)
+
+    let store = try load_claim_store(ctx)
+    let registry = ProtectedEntityRegistry.default()
+    var dummy_cd = DenyCooldownTracker.new(0)
+
+    let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
+        attacker_uuid: some(uuid_to_string(try ctx.player_uuid(p))),
+        attacker_is_admin: try is_admin(ctx, p),
+        dimension_id: dim,
+        entity_x: floor_coord(snap.x),
+        entity_z: floor_coord(snap.z),
+        entity_id: entity_id,
+        now_ms: try ctx.server_now_millis(),
+    })
+
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
+        if let msg = decision.action_bar_message {
+            try notify_denied(ctx, p, msg)
+        }
+    }
+}
+
+@on("entity_damage", priority: Priority.Early)
+pub fn on_entity_damage_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let entity_raw = e.get<u64>("entity") else return
+    let entity = Entity { raw: entity_raw }
+    let snap = try ctx.entity_snapshot(entity)
+    let entity_id = try ctx.id_name(RegistryEntry { raw: snap.kind })
+    let registry = ProtectedEntityRegistry.default()
+    if not registry.is_protected(entity_id) {
+        return
+    }
+
+    let world = try ctx.entity_world(entity)
+    let dim = try world_dimension_id(ctx, world)
+    let store = try load_claim_store(ctx)
+    var dummy_cd = DenyCooldownTracker.new(0)
+
+    // Non-player environmental/explosion damage to protected entities in claimed chunks
+    if e.get<u64>("attacker") == none {
+        let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
+            attacker_uuid: none,
+            attacker_is_admin: false,
+            dimension_id: dim,
+            entity_x: floor_coord(snap.x),
+            entity_z: floor_coord(snap.z),
+            entity_id: entity_id,
+            now_ms: try ctx.server_now_millis(),
+        })
+        if decision.cancelled {
+            try Event.cancel(ctx, true)
+        }
+    }
+}
