@@ -79,10 +79,25 @@ fn test_trust_untrust_and_info_commands() {
     let trust_bob = handle_trust(mut store, alice, String("uuid-bob"), String("Bob"))
     assert(trust_bob.ok and trust_bob.mutated, "trusting bob should succeed")
 
-    // Info shows owner and trusted display names
-    let claimed_info = handle_claim_info(store, alice)
-    assert(claimed_info.ok and claimed_info.message.contains("Owner: Alice"), "info should include owner display name")
-    assert(claimed_info.message.contains("Trusted: Bob"), "info should include trusted player display name")
+    // Owner and admin see full trusted list; trusted player sees own access; outsider sees only owner
+    let bob = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 0, 0)
+    let charlie = make_ctx("uuid-charlie", "Charlie", false, DIM_OVERWORLD, 0, 0)
+    let admin = make_ctx("uuid-admin", "Admin", true, DIM_OVERWORLD, 0, 0)
+
+    let owner_info = handle_claim_info(store, alice)
+    assert(owner_info.ok and owner_info.message.contains("Owner: Alice"), "owner info should include owner display name")
+    assert(owner_info.message.contains("Trusted: Bob"), "owner info should include trusted player display name")
+
+    let admin_info = handle_claim_info(store, admin)
+    assert(admin_info.ok and admin_info.message.contains("Trusted: Bob"), "admin info should include trusted list")
+
+    let bob_info = handle_claim_info(store, bob)
+    assert(bob_info.ok and bob_info.message.contains("Access: trusted"), "trusted player should see Access: trusted")
+    assert(not bob_info.message.contains("Trusted:"), "trusted player should not see full trusted list")
+
+    let charlie_info = handle_claim_info(store, charlie)
+    assert(charlie_info.ok and charlie_info.message.contains("Owner: Alice"), "outsider should see owner name")
+    assert(not charlie_info.message.contains("Trusted:") and not charlie_info.message.contains("Bob"), "outsider must not see trusted list")
 
     // Untrust bob succeeds
     let untrust_bob = handle_untrust(mut store, alice, String("uuid-bob"), String("Bob"))

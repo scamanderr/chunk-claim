@@ -195,7 +195,7 @@ pub fn handle_untrust(
     }
 }
 
-// /claim info — displays the current chunk coordinates, owner, and trusted players
+// /claim info — displays the current chunk coordinates, owner, and (for owner/admin) trusted players
 pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandResponse {
     let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
     let label = format_chunk(pos)
@@ -204,23 +204,39 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
         return CommandResponse.success("Chunk {label} is unclaimed (wilderness).", false)
     }
 
-    var trusted_text = String("none")
-    if claim.trusted.len() > 0 {
-        var joined = String("")
-        var first = true
-        for uuid in claim.trusted {
-            if not first {
-                joined.push_str(", ")
+    let owner_display = store.display_name(claim.owner_uuid)
+    let is_owner = claim.owner_uuid == ctx.sender_uuid
+
+    if is_owner or ctx.is_admin {
+        var trusted_text = String("none")
+        if claim.trusted.len() > 0 {
+            var joined = String("")
+            var first = true
+            for uuid in claim.trusted {
+                if not first {
+                    joined.push_str(", ")
+                }
+                joined.push_str(store.display_name(uuid))
+                first = false
             }
-            joined.push_str(store.display_name(uuid))
-            first = false
+            trusted_text = joined
         }
-        trusted_text = joined
+
+        return CommandResponse.success(
+            "Chunk {label} | Owner: {owner_display} | Trusted: {trusted_text}",
+            false,
+        )
     }
 
-    let owner_display = store.display_name(claim.owner_uuid)
+    if claim.trusted.contains(ctx.sender_uuid) {
+        return CommandResponse.success(
+            "Chunk {label} | Owner: {owner_display} | Access: trusted",
+            false,
+        )
+    }
+
     return CommandResponse.success(
-        "Chunk {label} | Owner: {owner_display} | Trusted: {trusted_text}",
+        "Chunk {label} | Owner: {owner_display}",
         false,
     )
 }
