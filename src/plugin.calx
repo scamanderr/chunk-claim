@@ -38,6 +38,7 @@ import calcite.kit.{
     encode_record,
     is_command,
     reply,
+    suggest,
 }
 import std.nbt.{Tag}
 
@@ -235,8 +236,66 @@ fn resolve_player_uuid(ctx: RegionCtx, name: String) -> (String, String)? ! AbiE
     return none
 }
 
+fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimStore, arg_name: String, partial: String) ! AbiError {
+    let prefix = partial.to_lower_root()
+    var choices = List<String>()
+
+    if cmd.command == "claim" {
+        let admin = try is_admin(ctx, p)
+        if arg_name == "sub" {
+            for opt in ["info", "list"] {
+                if opt.starts_with(prefix) {
+                    choices.push(String(opt))
+                }
+            }
+            if admin and String("admin").starts_with(prefix) {
+                choices.push(String("admin"))
+            }
+        } else if arg_name == "action" {
+            let sub = match arg_text(cmd, "sub") {
+                ok(v) => (v ?? String()).to_lower_root(),
+                err(_) => String(),
+            }
+            if admin and sub == "admin" and String("unclaim").starts_with(prefix) {
+                choices.push(String("unclaim"))
+            }
+        }
+    } else if cmd.command == "trust" {
+        let self_uuid = uuid_to_string(try ctx.player_uuid(p))
+        let already_trusted = store.get_trusted(self_uuid)
+        let players = try ctx.server_players()
+        for info in players {
+            let candidate = Player { raw: info.player }
+            let ok(u) = ctx.player_uuid(candidate) else continue
+            let uuid_str = uuid_to_string(u)
+            if uuid_str == self_uuid or already_trusted.contains(uuid_str) {
+                continue
+            }
+            let ok(pname) = ctx.player_name(candidate) else continue
+            if pname.to_lower_root().starts_with(prefix) {
+                choices.push(pname)
+            }
+        }
+    } else if cmd.command == "untrust" {
+        let self_uuid = uuid_to_string(try ctx.player_uuid(p))
+        let trusted = store.get_trusted(self_uuid)
+        for uuid_str in trusted {
+            let display = store.display_name(uuid_str)
+            if display.to_lower_root().starts_with(prefix) {
+                choices.push(display)
+            }
+        }
+    }
+
+    try suggest(ctx, choices)
+}
+
 fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
     var store = try load_claim_store(ctx)
+    if let (arg_name, partial) = cmd.suggest {
+        try suggest_command(ctx, cmd, p, store, arg_name, partial)
+        return
+    }
     let cctx = try make_command_ctx(ctx, p)
 
     let response = if cmd.command == "unclaim" {
@@ -304,9 +363,9 @@ pub struct Commands {}
 
 impl Part for Commands {
     fn part_load(ctx: GlobalCtx) ! AbiError {
-        let sub_arg = arg_spec("sub", "word", LinkedMap<String, Tag>(), false)
-        let action_arg = arg_spec("action", "word", LinkedMap<String, Tag>(), false)
-        let player_arg = arg_spec("player", "word", LinkedMap<String, Tag>(), false)
+        let sub_arg = arg_spec("sub", "word", LinkedMap<String, Tag>(), true)
+        let action_arg = arg_spec("action", "word", LinkedMap<String, Tag>(), true)
+        let player_arg = arg_spec("player", "word", LinkedMap<String, Tag>(), true)
 
         _ = try ctx.command_register(command_spec(
             [String("claim")],
