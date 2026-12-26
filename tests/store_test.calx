@@ -175,3 +175,30 @@ fn test_border_and_explosion_protection() ! ClaimError {
     assert(can_explosion_break(store, wild), "explosions may break blocks in wilderness")
     assert(not can_explosion_break(store, alice_a), "explosions must not break blocks in claimed chunks")
 }
+
+@test
+fn test_offline_untrust_name_lookup() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let pos = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+
+    try store.claim(alice, pos, 1000)
+    store.remember_name(bob, String("BobTheBuilder"))
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+
+    let (found_uuid, found_name) = store.find_uuid_by_name(String("bobthebuilder")) else {
+        panic("case-insensitive cached name lookup should resolve offline player")
+    }
+    assert(found_uuid == bob, "resolved UUID should match bob")
+    assert(found_name == "BobTheBuilder", "resolved name should preserve canonical casing")
+
+    match store.untrust(alice, found_uuid) {
+        ok => {},
+        err(_) => panic("offline untrust should succeed"),
+    }
+    assert(not can_interact(store, bob, false, pos), "untrusted offline player must lose access immediately")
+}

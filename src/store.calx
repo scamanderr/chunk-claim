@@ -104,6 +104,18 @@ impl ClaimStore {
         return uuid.copy()
     }
 
+    // Resolves a player's UUID and canonical display name from cached names (case-insensitive)
+    // allowing commands such as /untrust to work even when the target player is offline
+    pub fn find_uuid_by_name(self, name: String) -> (String, String)? {
+        let target_lower = name.to_lower_root()
+        for (uuid, saved_name) in self.names_by_uuid {
+            if saved_name.to_lower_root() == target_lower {
+                return some((uuid.copy(), saved_name.copy()))
+            }
+        }
+        return none
+    }
+
     // Claims a chunk for the given owner after validating availability and quota
     pub fn claim(mut self, owner_uuid: String, pos: ChunkPos, now: i64) ! ClaimError {
         if let existing = self.claims_by_chunk.find(pos) {

@@ -255,8 +255,17 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
         if target_name.is_empty() {
             fail Text.plain(String("Usage: /untrust <player>"))
         }
-        let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
-            fail Text.plain("Player '{target_name}' must be online to untrust.")
+        let resolved = if let online = try resolve_player_uuid(ctx, target_name) {
+            some(online)
+        } else if let cached = store.find_uuid_by_name(target_name) {
+            some(cached)
+        } else if store.get_trusted(cctx.sender_uuid).contains(target_name) {
+            some((target_name.copy(), target_name.copy()))
+        } else {
+            none
+        }
+        let (target_uuid, resolved_name) = resolved else {
+            fail Text.plain("Player '{target_name}' is not in your trust list.")
         }
         handle_untrust(mut store, cctx, target_uuid, resolved_name)
     } else {
