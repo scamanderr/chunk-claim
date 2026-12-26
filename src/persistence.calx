@@ -1,0 +1,183 @@
+// Serialization, boot loading, and atomic disk writes
+
+import std.fs.{FsError, make_dir_all, read_text, write_text, rename_synced}
+import types.{ChunkPos, Claim}
+import store.{ClaimStore}
+
+pub const DEFAULT_DATA_DIR: str = "data"
+pub const DEFAULT_CLAIMS_FILE: str = "claims.dat"
+
+pub enum PersistenceError {
+    IoError { message: String }
+    InvalidUtf8
+    CorruptLine { line_number: usize, reason: String }
+}
+
+fn join_trusted(trusted: Set<String>) -> String {
+    var out = String("")
+    var first = true
+    for uuid in trusted {
+        if not first {
+            out.push_str(",")
+        }
+        out.push_str(uuid)
+        first = false
+    }
+    return out
+}
+
+fn parse_trusted_csv(csv: String) -> Set<String> {
+    var result = Set<String>()
+    let trimmed = csv.trim()
+    if trimmed.len() == 0 {
+        return result
+    }
+
+    for part in trimmed.split(",") {
+        let uuid = part.trim()
+        if uuid.len() > 0 {
+            result.insert(uuid.copy())
+        }
+    }
+    return result
+}
+
+// Serializes the full ClaimStore into a deterministic line-based text format
+pub fn serialize_store(store: ClaimStore) -> String {
+    var out = String("# chunkclaim v1\n")
+
+    for (owner_uuid, trusted_set) in store.trusted_by_owner {
+        if trusted_set.len() > 0 {
+            let trusted_csv = join_trusted(trusted_set)
+            out.push_str("TRUST|{owner_uuid}|{trusted_csv}\n")
+        }
+    }
+
+    for (pos, claim) in store.claims_by_chunk {
+        let trusted_csv = join_trusted(claim.trusted)
+        out.push_str("CLAIM|{pos.dimension_id}|{pos.chunk_x}|{pos.chunk_z}|{claim.owner_uuid}|{claim.created_at}|{trusted_csv}\n")
+    }
+
+    return out
+}
+
+// Parses serialized claim data and rebuilds all in-memory indices
+pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> ClaimStore ! PersistenceError {
+    var store = ClaimStore.new(max_chunks_per_player)
+    var line_number: usize = 0
+
+    for raw_line in content.split("\n") {
+        line_number += 1
+        let line = raw_line.trim()
+        if line.len() == 0 or line.starts_with("#") {
+            continue
+        }
+
+        let parts = line.split("|")
+        if parts.len() == 0 {
+            continue
+        }
+
+        let kind = parts[0].copy()
+        if kind == "TRUST" {
+            if parts.len() != 3 {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("TRUST record must have 3 fields"),
+                }
+            }
+
+            let owner_uuid = parts[1].copy()
+            let trusted_set = parse_trusted_csv(parts[2])
+            if trusted_set.len() > 0 {
+                store.trusted_by_owner.insert(owner_uuid, trusted_set)
+            }
+        } else if kind == "CLAIM" {
+            if parts.len() != 7 {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("CLAIM record must have 7 fields"),
+                }
+            }
+
+            let dim = i32.parse(parts[1]) else {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid dimension_id"),
+                }
+            }
+            let cx = i32.parse(parts[2]) else {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_x"),
+                }
+            }
+            let cz = i32.parse(parts[3]) else {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_z"),
+                }
+            }
+            let owner_uuid = parts[4].copy()
+            let created_at = i64.parse(parts[5]) else {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid created_at timestamp"),
+                }
+            }
+
+            var claim = Claim.new(owner_uuid, created_at)
+            claim.trusted = parse_trusted_csv(parts[6])
+
+            let pos = ChunkPos.new(dim, cx, cz)
+            store.load_claim(pos, claim)
+        } else {
+            fail PersistenceError.CorruptLine {
+                line_number: line_number,
+                reason: String("unknown record type"),
+            }
+        }
+    }
+
+    return store
+}
+
+// Atomically persists the full ClaimStore. write to .tmp, sync, then replace target file
+pub fn save_store(store: ClaimStore, data_dir: String, file_name: String) ! PersistenceError {
+    match make_dir_all(data_dir) {
+        ok => {},
+        err(e) => fail PersistenceError.IoError { message: "failed to create data dir: {e}" },
+    }
+
+    let tmp_path = "{data_dir}/{file_name}.tmp"
+    let final_path = "{data_dir}/{file_name}"
+    let payload = serialize_store(store)
+
+    match write_text(tmp_path, payload) {
+        ok => {},
+        err(e) => fail PersistenceError.IoError { message: "failed to write temp file: {e}" },
+    }
+
+    match rename_synced(tmp_path, final_path) {
+        ok => {},
+        err(e) => fail PersistenceError.IoError { message: "failed to atomically replace claims file: {e}" },
+    }
+}
+
+// Loads ClaimStore from disk on startup, returns an empty store if the file does not exist yet
+pub fn load_store(data_dir: String, file_name: String, max_chunks_per_player: usize) -> ClaimStore ! PersistenceError {
+    let final_path = "{data_dir}/{file_name}"
+
+    let maybe_text = match read_text(final_path) {
+        ok(v) => v,
+        err(e) => {
+            if e == FsError.NotFound {
+                return ClaimStore.new(max_chunks_per_player)
+            }
+            fail PersistenceError.IoError { message: "failed to read claims file: {e}" }
+        },
+    }
+
+    let text = maybe_text else fail PersistenceError.InvalidUtf8
+    return try deserialize_store(text, max_chunks_per_player)
+}

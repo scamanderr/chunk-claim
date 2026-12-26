@@ -1,0 +1,119 @@
+import std.fs.{temp_dir, remove_dir_all, FsError}
+import chunkclaim.types.{ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END, DEFAULT_MAX_CHUNKS}
+import chunkclaim.store.{ClaimStore, ClaimError}
+import chunkclaim.permissions.{can_interact}
+import chunkclaim.persistence.{
+    PersistenceError,
+    serialize_store,
+    deserialize_store,
+    save_store,
+    load_store,
+}
+
+@test
+fn test_serialize_and_deserialize_roundtrip() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let charlie = String("uuid-charlie")
+
+    let ow = ChunkPos.new(DIM_OVERWORLD, -2, 5)
+    let nether = ChunkPos.new(DIM_NETHER, 0, -1)
+    let end_dim = ChunkPos.new(DIM_END, 10, 10)
+
+    try store.claim(alice, ow, 1700000001)
+    try store.claim(alice, nether, 1700000002)
+    try store.claim(bob, end_dim, 1700000003)
+
+    match store.trust(alice, charlie) {
+        ok => {},
+        err(_) => panic("trusting charlie should succeed"),
+    }
+
+    let encoded = serialize_store(store)
+    let reloaded = match deserialize_store(encoded, DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("deserializing valid payload should succeed"),
+    }
+
+    assert(reloaded.owner_chunk_count(alice) == 2, "alice should still own 2 chunks after reload")
+    assert(reloaded.owner_chunk_count(bob) == 1, "bob should still own 1 chunk after reload")
+    assert(can_interact(reloaded, charlie, false, ow), "charlie should remain trusted in Overworld chunk")
+    assert(can_interact(reloaded, charlie, false, nether), "charlie should remain trusted in Nether chunk")
+    assert(not can_interact(reloaded, charlie, false, end_dim), "charlie must not be trusted in bob's End chunk")
+}
+
+@test
+fn test_atomic_save_and_load_from_disk() ! FsError {
+    let dir = try temp_dir()
+
+    // First boot with no file on disk should return an empty store
+    let initial = match load_store(dir, String("claims.dat"), DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("missing claims file should yield an empty store"),
+    }
+    assert(initial.claims_by_chunk.len() == 0, "initial store should be empty")
+
+    var store = initial
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let pos = ChunkPos.new(DIM_OVERWORLD, -1, -1)
+
+    match store.claim(alice, pos, 1700000100) {
+        ok => {},
+        err(_) => panic("claim should succeed"),
+    }
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+
+    // Save atomically and reload
+    match save_store(store, dir, String("claims.dat")) {
+        ok => {},
+        err(_) => panic("atomic save should succeed"),
+    }
+
+    let reloaded = match load_store(dir, String("claims.dat"), DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("loading saved claims file should succeed"),
+    }
+
+    assert(reloaded.owner_chunk_count(alice) == 1, "reloaded store should keep alice's chunk")
+    assert(can_interact(reloaded, bob, false, pos), "reloaded store should keep trusted players")
+
+    // Verify overwriting an existing claims.dat works cleanly
+    match store.untrust(alice, bob) {
+        ok => {},
+        err(_) => panic("untrust should succeed"),
+    }
+    match save_store(store, dir, String("claims.dat")) {
+        ok => {},
+        err(_) => panic("second atomic save should overwrite cleanly"),
+    }
+
+    let reloaded_again = match load_store(dir, String("claims.dat"), DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("reloading overwritten claims file should succeed"),
+    }
+    assert(not can_interact(reloaded_again, bob, false, pos), "bob should remain untrusted after overwrite")
+
+    try remove_dir_all(dir)
+}
+
+@test
+fn test_corrupt_line_returns_error() {
+    let bad = String("# chunkclaim v1\nCLAIM|not_a_number|0|0|uuid-alice|100|\n")
+    var failed = false
+    match deserialize_store(bad, DEFAULT_MAX_CHUNKS) {
+        ok(_) => panic("corrupt payload must fail"),
+        err(e) => match e {
+            PersistenceError.CorruptLine { line_number, reason: _ } => {
+                assert(line_number == 2, "corrupt line number should be 2")
+                failed = true
+            },
+            _ => panic("expected CorruptLine error"),
+        },
+    }
+    assert(failed, "corrupt payload must fail")
+}
