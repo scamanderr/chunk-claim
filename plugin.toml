@@ -11,5 +11,6 @@ license = "MIT"
 
 [[directory.compatibility]]
 mc_version = "26.4.1"
+protocol = 779
 calcite_version = "1.0.0"
 players = "no_client_install"
