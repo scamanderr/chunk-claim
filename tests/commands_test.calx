@@ -79,10 +79,10 @@ fn test_trust_untrust_and_info_commands() {
     let trust_bob = handle_trust(mut store, alice, String("uuid-bob"), String("Bob"))
     assert(trust_bob.ok and trust_bob.mutated, "trusting bob should succeed")
 
-    // Info shows owner and trusted list
+    // Info shows owner and trusted display names
     let claimed_info = handle_claim_info(store, alice)
-    assert(claimed_info.ok and claimed_info.message.contains("uuid-alice"), "info should include owner")
-    assert(claimed_info.message.contains("uuid-bob"), "info should include trusted player")
+    assert(claimed_info.ok and claimed_info.message.contains("Owner: Alice"), "info should include owner display name")
+    assert(claimed_info.message.contains("Trusted: Bob"), "info should include trusted player display name")
 
     // Untrust bob succeeds
     let untrust_bob = handle_untrust(mut store, alice, String("uuid-bob"), String("Bob"))

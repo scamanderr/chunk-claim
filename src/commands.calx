@@ -68,6 +68,7 @@ pub fn handle_claim(store: mut ClaimStore, ctx: CommandContext) -> CommandRespon
 
     match store.claim(ctx.sender_uuid, pos, ctx.now) {
         ok => {
+            store.remember_name(ctx.sender_uuid, ctx.sender_name)
             let count = store.owner_chunk_count(ctx.sender_uuid)
             let limit = store.max_chunks_per_player
             let label = format_chunk(pos)
@@ -81,7 +82,8 @@ pub fn handle_claim(store: mut ClaimStore, ctx: CommandContext) -> CommandRespon
                 if owner_uuid == ctx.sender_uuid {
                     return CommandResponse.error(String("You already own this chunk."))
                 }
-                return CommandResponse.error(String("This chunk is already claimed by another player."))
+                let owner_name = store.display_name(owner_uuid)
+                return CommandResponse.error("This chunk is already claimed by {owner_name}.")
             },
             ClaimError.QuotaExceeded { current, limit } => {
                 return CommandResponse.error(
@@ -147,6 +149,8 @@ pub fn handle_trust(
 ) -> CommandResponse {
     match store.trust(ctx.sender_uuid, target_uuid) {
         ok => {
+            store.remember_name(ctx.sender_uuid, ctx.sender_name)
+            store.remember_name(target_uuid, target_name)
             return CommandResponse.success(
                 "Trusted {target_name} in all of your claimed chunks.",
                 true,
@@ -208,14 +212,15 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
             if not first {
                 joined.push_str(", ")
             }
-            joined.push_str(uuid)
+            joined.push_str(store.display_name(uuid))
             first = false
         }
         trusted_text = joined
     }
 
+    let owner_display = store.display_name(claim.owner_uuid)
     return CommandResponse.success(
-        "Chunk {label} | Owner: {claim.owner_uuid} | Trusted: {trusted_text}",
+        "Chunk {label} | Owner: {owner_display} | Trusted: {trusted_text}",
         false,
     )
 }

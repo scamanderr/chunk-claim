@@ -24,6 +24,7 @@ pub struct ClaimStore {
     pub claims_by_chunk: Map<ChunkPos, Claim>
     pub chunks_by_owner: Map<String, List<ChunkPos>>
     pub trusted_by_owner: Map<String, Set<String>>
+    pub names_by_uuid: Map<String, String>
 }
 
 impl ClaimStore {
@@ -33,6 +34,7 @@ impl ClaimStore {
             claims_by_chunk: Map<ChunkPos, Claim>(),
             chunks_by_owner: Map<String, List<ChunkPos>>(),
             trusted_by_owner: Map<String, Set<String>>(),
+            names_by_uuid: Map<String, String>(),
         }
     }
 
@@ -85,6 +87,21 @@ impl ClaimStore {
             }
         }
         return result
+    }
+
+    // Stores the last known display name for a player UUID (used in /claim info and messages).
+    pub fn remember_name(mut self, uuid: String, name: String) {
+        if not name.is_empty() {
+            self.names_by_uuid.insert(uuid.copy(), name.copy())
+        }
+    }
+
+    // Returns the last known display name for uuid, falling back to the raw uuid if unknown.
+    pub fn display_name(self, uuid: String) -> String {
+        if let name = self.names_by_uuid.find(uuid) {
+            return name.copy()
+        }
+        return uuid.copy()
     }
 
     // Claims a chunk for the given owner after validating availability and quota

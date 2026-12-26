@@ -46,6 +46,12 @@ fn parse_trusted_csv(csv: String) -> Set<String> {
 pub fn serialize_store(store: ClaimStore) -> String {
     var out = String("# chunkclaim v1\n")
 
+    for (uuid, name) in store.names_by_uuid {
+        if not name.is_empty() {
+            out.push_str("NAME|{uuid}|{name}\n")
+        }
+    }
+
     for (owner_uuid, trusted_set) in store.trusted_by_owner {
         if trusted_set.len() > 0 {
             let trusted_csv = join_trusted(trusted_set)
@@ -79,7 +85,16 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
         }
 
         let kind = parts[0].copy()
-        if kind == "TRUST" {
+        if kind == "NAME" {
+            if parts.len() != 3 {
+                fail PersistenceError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("NAME record must have 3 fields"),
+                }
+            }
+
+            store.remember_name(parts[1], parts[2])
+        } else if kind == "TRUST" {
             if parts.len() != 3 {
                 fail PersistenceError.CorruptLine {
                     line_number: line_number,
