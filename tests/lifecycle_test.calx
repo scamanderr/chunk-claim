@@ -1,0 +1,95 @@
+import std.fs.{temp_dir, remove_dir_all, FsError}
+import chunkclaim.types.{DIM_OVERWORLD, DIM_NETHER, DEFAULT_MAX_CHUNKS}
+import chunkclaim.commands.{CommandContext}
+import chunkclaim.events.{BlockEvent, InteractEvent}
+import chunkclaim.main.{ChunkClaimPlugin}
+
+fn ctx(uuid: str, name: str, is_admin: bool, dim: i32, x: i32, z: i32) -> CommandContext {
+    return CommandContext {
+        sender_uuid: String(uuid),
+        sender_name: String(name),
+        is_admin: is_admin,
+        dimension_id: dim,
+        block_x: x,
+        block_z: z,
+        now: 1700000000,
+    }
+}
+
+@test
+fn test_plugin_lifecycle_and_restart_persistence() ! FsError {
+    let dir = try temp_dir()
+    let claims_file = String("claims.dat")
+
+    // First boot (empty disk)
+    var plugin = match ChunkClaimPlugin.init(dir.copy(), claims_file.copy(), DEFAULT_MAX_CHUNKS) {
+        ok(p) => p,
+        err(_) => panic("initial plugin boot should succeed"),
+    }
+
+    let alice_ow = ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, -5, -10)
+    let alice_nether = ctx("uuid-alice", "Alice", false, DIM_NETHER, 0, 0)
+
+    // Claim and trust trigger automatic atomic persistence
+    let r1 = match plugin.cmd_claim(alice_ow) {
+        ok(r) => r,
+        err(_) => panic("claim command should persist cleanly"),
+    }
+    assert(r1.ok and r1.mutated, "Overworld claim should succeed")
+
+    let r2 = match plugin.cmd_claim(alice_nether) {
+        ok(r) => r,
+        err(_) => panic("Nether claim command should persist cleanly"),
+    }
+    assert(r2.ok and r2.mutated, "Nether claim should succeed")
+
+    let r3 = match plugin.cmd_trust(alice_ow, String("uuid-bob"), String("Bob")) {
+        ok(r) => r,
+        err(_) => panic("trust command should persist cleanly"),
+    }
+    assert(r3.ok and r3.mutated, "trust should succeed")
+
+    // Flush on shutdown
+    match plugin.shutdown() {
+        ok => {},
+        err(_) => panic("shutdown flush should succeed"),
+    }
+
+    // Simulate full server restart by creating a brand-new plugin instance from disk
+    var restarted = match ChunkClaimPlugin.init(dir.copy(), claims_file.copy(), DEFAULT_MAX_CHUNKS) {
+        ok(p) => p,
+        err(_) => panic("restarted plugin should reload claims from disk"),
+    }
+
+    // Trusted player Bob can interact in reloaded Overworld chunk (-1, -1)
+    let bob_chest = restarted.handle_player_interact(InteractEvent {
+        player_uuid: String("uuid-bob"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -1,
+        block_z: -16,
+        target_id: String("minecraft:chest"),
+        now_ms: 1000,
+    })
+    assert(not bob_chest.cancelled, "trusted player must retain chest access after restart")
+
+    // Untrusted player Charlie is blocked in reloaded Overworld chunk (-1, -1)
+    let charlie_break = restarted.handle_block_break(BlockEvent {
+        player_uuid: String("uuid-charlie"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: -1,
+        block_z: -16,
+        now_ms: 1000,
+    })
+    assert(charlie_break.cancelled, "untrusted player must remain blocked after restart")
+
+    // List command reflects both persisted chunks across dimensions
+    let list_res = restarted.cmd_claim_list(alice_ow)
+    assert(list_res.ok and list_res.message.contains("2/9"), "reloaded list should report 2/9 quota")
+
+    // Disconnect cleanup should work without error
+    restarted.handle_player_disconnect(String("uuid-charlie"))
+
+    try remove_dir_all(dir)
+}

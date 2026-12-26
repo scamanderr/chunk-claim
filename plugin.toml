@@ -5,7 +5,7 @@ api_version = "1.0"
 capabilities = ["files"]
 
 [directory]
-summary = "Proteção de terrenos por chunk (16x16) simples, rápida e segura para servidores Survival em Calcite."
+summary = "Simple, fast, and safe 16x16 chunk land protection for Survival (SMP) servers on Calcite."
 category = "protection"
 tags = ["claim", "chunk", "protection", "survival", "smp"]
 license = "MIT"

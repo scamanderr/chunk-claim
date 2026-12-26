@@ -1,0 +1,177 @@
+// Wires core and integration modules, loads persisted state on startup,
+// auto-saves after mutating commands, dispatches protection events, and flushes on shutdown.
+
+import types.{DEFAULT_MAX_CHUNKS}
+import store.{ClaimStore}
+import persistence.{
+    DEFAULT_DATA_DIR,
+    DEFAULT_CLAIMS_FILE,
+    PersistenceError,
+    load_store,
+    save_store,
+}
+import commands.{
+    CommandContext,
+    CommandResponse,
+    handle_claim,
+    handle_unclaim,
+    handle_admin_unclaim,
+    handle_trust,
+    handle_untrust,
+    handle_claim_info,
+    handle_claim_list,
+}
+import events.{
+    EventDecision,
+    DenyCooldownTracker,
+    InteractableRegistry,
+    ProtectedEntityRegistry,
+    BlockEvent,
+    InteractEvent,
+    BlockCoord,
+    ExplosionEvent,
+    PistonEvent,
+    FluidFlowEvent,
+    EntityDamageEvent,
+    on_block_break,
+    on_block_place,
+    on_player_interact,
+    filter_explosion_blocks,
+    on_piston_move,
+    on_fluid_flow,
+    on_entity_damage,
+}
+
+// Root plugin instance holding all runtime state and lookup registries
+pub struct ChunkClaimPlugin {
+    pub store: ClaimStore
+    pub cooldowns: DenyCooldownTracker
+    pub interactables: InteractableRegistry
+    pub protected_entities: ProtectedEntityRegistry
+    pub data_dir: String
+    pub claims_file: String
+}
+
+impl ChunkClaimPlugin {
+    // Initializes the plugin and loads persisted claims from disk
+    pub fn init(
+        data_dir: own String,
+        claims_file: own String,
+        max_chunks_per_player: usize,
+    ) -> ChunkClaimPlugin ! PersistenceError {
+        let store = try load_store(data_dir, claims_file, max_chunks_per_player)
+        return ChunkClaimPlugin {
+            store: store,
+            cooldowns: DenyCooldownTracker.with_default_cooldown(),
+            interactables: InteractableRegistry.default(),
+            protected_entities: ProtectedEntityRegistry.default(),
+            data_dir: data_dir,
+            claims_file: claims_file,
+        }
+    }
+
+    // Initializes the plugin with default data directory, filename, and chunk quota
+    pub fn init_default() -> ChunkClaimPlugin ! PersistenceError {
+        return try ChunkClaimPlugin.init(
+            String(DEFAULT_DATA_DIR),
+            String(DEFAULT_CLAIMS_FILE),
+            DEFAULT_MAX_CHUNKS,
+        )
+    }
+
+    // Persists all claims atomically to disk
+    pub fn save(self) ! PersistenceError {
+        try save_store(self.store, self.data_dir, self.claims_file)
+    }
+
+    // Flushes state to disk on server shutdown
+    pub fn shutdown(self) ! PersistenceError {
+        try self.save()
+    }
+
+    fn persist_if_mutated(self, response: own CommandResponse) -> CommandResponse ! PersistenceError {
+        if response.mutated {
+            try self.save()
+        }
+        return response
+    }
+
+    // Command handlers (auto-persist on mutation)
+
+    pub fn cmd_claim(mut self, ctx: CommandContext) -> CommandResponse ! PersistenceError {
+        let res = handle_claim(mut self.store, ctx)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_unclaim(mut self, ctx: CommandContext) -> CommandResponse ! PersistenceError {
+        let res = handle_unclaim(mut self.store, ctx)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_admin_unclaim(mut self, ctx: CommandContext) -> CommandResponse ! PersistenceError {
+        let res = handle_admin_unclaim(mut self.store, ctx)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_trust(
+        mut self,
+        ctx: CommandContext,
+        target_uuid: String,
+        target_name: String,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_trust(mut self.store, ctx, target_uuid, target_name)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_untrust(
+        mut self,
+        ctx: CommandContext,
+        target_uuid: String,
+        target_name: String,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_untrust(mut self.store, ctx, target_uuid, target_name)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_claim_info(self, ctx: CommandContext) -> CommandResponse {
+        return handle_claim_info(self.store, ctx)
+    }
+
+    pub fn cmd_claim_list(self, ctx: CommandContext) -> CommandResponse {
+        return handle_claim_list(self.store, ctx)
+    }
+
+    // Protection event handlers
+
+    pub fn handle_block_break(mut self, ev: BlockEvent) -> EventDecision {
+        return on_block_break(self.store, mut self.cooldowns, ev)
+    }
+
+    pub fn handle_block_place(mut self, ev: BlockEvent) -> EventDecision {
+        return on_block_place(self.store, mut self.cooldowns, ev)
+    }
+
+    pub fn handle_player_interact(mut self, ev: InteractEvent) -> EventDecision {
+        return on_player_interact(self.store, mut self.cooldowns, self.interactables, ev)
+    }
+
+    pub fn handle_explosion(self, ev: ExplosionEvent) -> List<BlockCoord> {
+        return filter_explosion_blocks(self.store, ev)
+    }
+
+    pub fn handle_piston_move(self, ev: PistonEvent) -> EventDecision {
+        return on_piston_move(self.store, ev)
+    }
+
+    pub fn handle_fluid_flow(self, ev: FluidFlowEvent) -> EventDecision {
+        return on_fluid_flow(self.store, ev)
+    }
+
+    pub fn handle_entity_damage(mut self, ev: EntityDamageEvent) -> EventDecision {
+        return on_entity_damage(self.store, mut self.cooldowns, self.protected_entities, ev)
+    }
+
+    pub fn handle_player_disconnect(mut self, player_uuid: String) {
+        self.cooldowns.clear_player(player_uuid)
+    }
+}
