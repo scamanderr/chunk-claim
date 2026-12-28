@@ -1,7 +1,7 @@
 // Protection event handlers for blocks and container/block interactions
 // All authorization checks delegate strictly to permissions.calx in O(1)
 
-import types.{DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
+import types.{ChunkPos, DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
 import store.{ClaimStore}
 import permissions.{can_interact, can_border_affect, can_explosion_break}
 
@@ -486,4 +486,37 @@ pub fn on_entity_damage(
         ev.now_ms,
         String("This chunk is protected. You cannot harm entities here."),
     )
+}
+
+// Computes the action-bar notification when a player crosses from one chunk to another.
+// Returns none when staying within the same chunk, moving between wilderness chunks,
+// or moving between adjacent chunks owned by the same player.
+pub fn territory_transition_message(
+    store: ClaimStore,
+    from_chunk: ChunkPos,
+    to_chunk: ChunkPos,
+) -> String? {
+    if from_chunk == to_chunk {
+        return none
+    }
+
+    let prev_owner = store.get_owner(from_chunk)
+    let next_owner = store.get_owner(to_chunk)
+
+    if let new_owner = next_owner {
+        if let old_owner = prev_owner {
+            if old_owner == new_owner {
+                return none
+            }
+        }
+        let owner_name = store.display_name(new_owner)
+        return some("Entering {owner_name}'s claim")
+    }
+
+    if let old_owner = prev_owner {
+        let owner_name = store.display_name(old_owner)
+        return some("Leaving {owner_name}'s claim (Wilderness)")
+    }
+
+    return none
 }

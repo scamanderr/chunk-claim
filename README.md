@@ -8,6 +8,7 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
 - Global per-player trust list (`/trust <player>`, `/untrust <player>`) with offline `/untrust` support and tab-completion.
 - Privacy-aware `/claim info` (shows trusted list only to the owner and admins; trusted players see their own access; outsiders see only the owner) and `/claim list`.
 - Administrative unclaim and interaction bypass (`/claim admin unclaim`, `chunkclaim.admin`).
+- Action-bar territory enter/leave notifications when crossing chunk borders (configurable via `show_territory_notifications`).
 - Full isolation across Overworld, Nether, and The End with exact negative-coordinate chunk math (`>> 4`, aligned with `F3 + G`).
 - Protection against:
   - Block breaking and block placing (with 1-second action-bar deny cooldown).
@@ -38,6 +39,7 @@ Calcite generates `plugins/chunkclaim/config.toml` automatically:
 
 ```toml
 max_chunks_per_player = 9
+show_territory_notifications = true
 ```
 
 ## Commands & Permissions

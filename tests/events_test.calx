@@ -1,4 +1,4 @@
-import chunkclaim.types.{ChunkPos, DIM_OVERWORLD}
+import chunkclaim.types.{ChunkPos, DIM_NETHER, DIM_OVERWORLD, block_to_chunk}
 import chunkclaim.store.{ClaimStore, ClaimError}
 import chunkclaim.events.{
     DenyCooldownTracker,
@@ -18,6 +18,7 @@ import chunkclaim.events.{
     on_piston_move,
     on_fluid_flow,
     on_entity_damage,
+    territory_transition_message,
 }
 
 @test
@@ -337,4 +338,64 @@ fn test_passive_entity_and_item_frame_protection() ! ClaimError {
         now_ms: 3000,
     })
     assert(not trusted_hit.cancelled, "trusted player must be allowed to break chest minecart")
+}
+
+@test
+fn test_territory_enter_and_leave_notifications() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let unknown = String("uuid-unknown")
+
+    store.remember_name(alice, String("Alice"))
+    store.remember_name(bob, String("Bob"))
+
+    // Layout along X in Overworld:
+    //   (-2, 0) wilderness
+    //   (-1, 0) wilderness
+    //   ( 0, 0) Alice
+    //   ( 1, 0) Alice
+    //   ( 2, 0) Bob
+    //   ( 3, 0) unknown (no cached display name)
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, 0), 1000)
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 1, 0), 1001)
+    try store.claim(bob, ChunkPos.new(DIM_OVERWORLD, 2, 0), 1002)
+    try store.claim(unknown, ChunkPos.new(DIM_OVERWORLD, 3, 0), 1003)
+
+    let wild_a = block_to_chunk(DIM_OVERWORLD, -17, 0)
+    let wild_b = block_to_chunk(DIM_OVERWORLD, -1, 0)
+    let alice_1 = block_to_chunk(DIM_OVERWORLD, 0, 0)
+    let alice_2 = block_to_chunk(DIM_OVERWORLD, 16, 0)
+    let bob_1 = block_to_chunk(DIM_OVERWORLD, 32, 0)
+    let unknown_1 = block_to_chunk(DIM_OVERWORLD, 48, 0)
+    let nether_origin = ChunkPos.new(DIM_NETHER, 0, 0)
+
+    // Staying inside the same chunk produces no notification
+    assert(territory_transition_message(store, alice_1, alice_1) == none, "same chunk must be silent")
+
+    // Wilderness -> Wilderness produces no notification
+    assert(territory_transition_message(store, wild_a, wild_b) == none, "wilderness to wilderness must be silent")
+
+    // Wilderness -> Claim notifies entering owner's claim
+    let enter_alice = territory_transition_message(store, wild_b, alice_1) else panic("entering claim must notify")
+    assert(enter_alice == "Entering Alice's claim", "expected Entering Alice's claim")
+
+    // Claim A -> Claim A (same owner) is silent
+    assert(territory_transition_message(store, alice_1, alice_2) == none, "same owner adjacent chunks must be silent")
+
+    // Claim A -> Claim B (different owners) notifies entering new owner's claim
+    let enter_bob = territory_transition_message(store, alice_2, bob_1) else panic("crossing to another owner must notify")
+    assert(enter_bob == "Entering Bob's claim", "expected Entering Bob's claim")
+
+    // Claim -> Wilderness notifies leaving owner's claim
+    let leave_bob = territory_transition_message(store, bob_1, wild_b) else panic("leaving claim to wilderness must notify")
+    assert(leave_bob == "Leaving Bob's claim (Wilderness)", "expected Leaving Bob's claim (Wilderness)")
+
+    // Dimension isolation: Overworld (0, 0) owned by Alice -> Nether (0, 0) wilderness
+    let leave_to_nether = territory_transition_message(store, alice_1, nether_origin) else panic("leaving claim across dimensions must notify")
+    assert(leave_to_nether == "Leaving Alice's claim (Wilderness)", "expected leaving message when moving to unclaimed Nether chunk")
+
+    // Uncached owner name falls back to raw UUID
+    let enter_unknown = territory_transition_message(store, wild_b, unknown_1) else panic("entering uncached owner claim must notify")
+    assert(enter_unknown == "Entering uuid-unknown's claim", "expected raw UUID fallback when display name is uncached")
 }

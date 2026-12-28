@@ -43,6 +43,7 @@ import calcite.kit.{
 import std.nbt.{Tag}
 
 import types.{
+    ChunkPos,
     DEFAULT_MAX_CHUNKS,
     DENY_MESSAGE_COOLDOWN_MS,
     DIM_END,
@@ -79,6 +80,7 @@ import events.{
     on_entity_damage,
     on_fluid_flow,
     on_player_interact,
+    territory_transition_message,
 }
 
 const CLAIMS_DATA_KEY: str = "chunkclaim:claims_v1"
@@ -90,6 +92,7 @@ pub struct ChunkClaim {
     admin_claims: AdminClaims
     saved: SavedClaims
     cooldown: DenyCooldown
+    last_chunk: LastChunk
     commands: Commands
     fluid_guard: FluidGuard
     on_block_break_ev: OnBlockBreakEv
@@ -102,11 +105,13 @@ pub struct ChunkClaim {
     on_block_physics_ev: OnBlockPhysicsEv
     on_player_attack_entity_ev: OnPlayerAttackEntityEv
     on_entity_damage_ev: OnEntityDamageEv
+    on_player_move_block_ev: OnPlayerMoveBlockEv
 }
 
 @config
 pub struct Config {
     pub max_chunks_per_player: i32 = 9
+    pub show_territory_notifications: bool = true
 }
 
 @permission("chunkclaim.use")
@@ -125,6 +130,15 @@ pub struct SavedClaims {
 @session(per: Owner.Player)
 pub struct DenyCooldown {
     pub last_sent_ms: i64 = 0
+}
+
+// Per-player last known chunk for territory enter/leave action-bar notifications
+@session(per: Owner.Player)
+pub struct LastChunk {
+    pub dim: i32 = 0
+    pub cx: i32 = 0
+    pub cz: i32 = 0
+    pub initialized: bool = false
 }
 
 fn uuid_to_string(u: Uuid) -> String {
@@ -789,5 +803,50 @@ pub fn on_entity_damage_ev(ctx: RegionCtx, e: Event) ! AbiError {
         if decision.cancelled {
             try Event.cancel(ctx, true)
         }
+    }
+}
+
+@on("player_move_block", priority: Priority.Observe)
+pub fn on_player_move_block_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    if try ctx.event_cancelled() {
+        return
+    }
+    let cfg = try Config.get(ctx)
+    if not cfg.show_territory_notifications {
+        return
+    }
+
+    let p = e.player("player") else return
+    let to_pos = e.get<BlockPos>("to") else return
+    let loc = try ctx.player_location(p)
+    let dim = try world_dimension_id(ctx, World { raw: loc.world })
+    let to_chunk = block_to_chunk(dim, to_pos.x, to_pos.z)
+
+    var last = try LastChunk.of(ctx, p)
+    if last.initialized and last.dim == to_chunk.dimension_id and last.cx == to_chunk.chunk_x and last.cz == to_chunk.chunk_z {
+        return
+    }
+
+    let prev_chunk = if last.initialized {
+        ChunkPos.new(last.dim, last.cx, last.cz)
+    } else if let from_pos = e.get<BlockPos>("from") {
+        block_to_chunk(dim, from_pos.x, from_pos.z)
+    } else {
+        to_chunk
+    }
+
+    last.dim = to_chunk.dimension_id
+    last.cx = to_chunk.chunk_x
+    last.cz = to_chunk.chunk_z
+    last.initialized = true
+    try last.put(ctx, p)
+
+    if prev_chunk == to_chunk {
+        return
+    }
+
+    let store = try load_claim_store(ctx)
+    if let msg = territory_transition_message(store, prev_chunk, to_chunk) {
+        try ctx.player_send(p, try Text.plain(msg).component(ctx), true)
     }
 }
