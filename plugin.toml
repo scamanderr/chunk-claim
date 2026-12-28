@@ -1,4 +1,5 @@
 id = "chunkclaim"
+name = "Chunk Claim"
 version = "0.1.3"
 api_version = "1.20"
 capabilities = ["commands", "events", "persistence", "providers"]
@@ -7,7 +8,22 @@ capabilities = ["commands", "events", "persistence", "providers"]
 summary = "Simple, fast, and safe 16x16 chunk land protection for Survival (SMP) servers on Calcite."
 category = "protection"
 tags = ["claim", "chunk", "protection", "survival", "smp"]
+homepage = "https://github.com/scamanderr/chunk-claim"
+source = "https://github.com/scamanderr/chunk-claim"
+issues = "https://github.com/scamanderr/chunk-claim/issues"
 license = "MIT"
+description_file = "assets/description.md"
+translations_file = "assets/translations.json"
+commands = [
+  "/claim",
+  "/unclaim",
+  "/trust <player>",
+  "/untrust <player>",
+  "/claim info",
+  "/claim list",
+  "/claim show",
+  "/claim admin unclaim",
+]
 
 [[directory.compatibility]]
 mc_version = "26.4.1"
