@@ -2,7 +2,7 @@
 
 Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Survival (SMP) servers running on **Calcite**, written in **Calx**.
 
-## Features (v0.1.3)
+## Features (v0.2.0)
 
 - Claim and release chunks (`/claim`, `/unclaim`, `/unclaim all` with 15-second confirmation) with configurable per-player quota (default: `9`).
 - Global per-player trust list (`/trust <player>`, `/untrust <player>`) with offline `/untrust` support and tab-completion.
@@ -22,7 +22,7 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
   - Damage and interaction with passive mobs, villagers, item frames, paintings, and storage minecarts/boats (hostile mobs remain attackable).
 - Crash-safe persistence surviving server restarts.
 
-## Installation (Calcite 1.0.0 / Minecraft 26.4.1)
+## Installation (Calcite 1.0.2 / Minecraft 26.4.1)
 
 ### Recommended: Cross-Platform Bundle (`.calcite`)
 

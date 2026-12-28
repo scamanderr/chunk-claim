@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CALCITE_SDK_REF: v1.0.0
+  CALCITE_SDK_REF: v1.0.2
 
 jobs:
   test-and-check:

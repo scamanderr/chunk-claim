@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  CALCITE_SDK_REF: v1.0.0
+  CALCITE_SDK_REF: v1.0.2
 
 jobs:
   verify:

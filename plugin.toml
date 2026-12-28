@@ -1,6 +1,6 @@
 id = "chunkclaim"
 name = "Chunk Claim"
-version = "0.1.3"
+version = "0.2.0"
 api_version = "1.20"
 capabilities = ["commands", "events", "persistence", "providers"]
 
@@ -17,16 +17,18 @@ translations_file = "assets/translations.json"
 commands = [
   "/claim",
   "/unclaim",
+  "/unclaim all",
   "/trust <player>",
   "/untrust <player>",
   "/claim info",
   "/claim list",
   "/claim show",
+  "/claim map",
   "/claim admin unclaim",
 ]
 
 [[directory.compatibility]]
 mc_version = "26.4.1"
 protocol = 779
-calcite_version = "1.0.0"
+calcite_version = "1.0.2"
 players = "no_client_install"
