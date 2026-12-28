@@ -6,7 +6,7 @@ import store.{ClaimStore}
 import borders.{BorderRelation, border_relation}
 import i18n.{Lang, MsgKey, template, tr4}
 
-pub const DEFAULT_MAP_RADIUS: i32 = 4
+pub const DEFAULT_MAP_RADIUS: i32 = 3
 pub const MIN_MAP_RADIUS: i32 = 1
 pub const MAX_MAP_RADIUS: i32 = 8
 
@@ -97,22 +97,9 @@ pub fn render_chunk_map(
     var seen_owners = Set<String>()
     var legend_entries = List<String>()
 
-    // Top cardinal compass (N)
-    var compass_pad = String("  ")
-    var pad_i = 0
-    while pad_i < r {
-        compass_pad.push_str("  ")
-        pad_i += 1
-    }
-    out.push_str("<gray>{compass_pad}N</gray>\n")
-
     var dz = -r
     while dz <= r {
-        if dz == 0 {
-            out.push_str("<gray>W </gray>")
-        } else {
-            out.push_str("  ")
-        }
+        out.push_str("  ")
 
         var dx = -r
         while dx <= r {
@@ -145,15 +132,17 @@ pub fn render_chunk_map(
             dx += 1
         }
 
-        if dz == 0 {
-            out.push_str("<gray> E</gray>")
+        // Compact side compass rose (N / W + E / S) so the full map fits in Minecraft's 10-line chat HUD
+        if dz == -1 {
+            out.push_str("<gray>    N</gray>")
+        } else if dz == 0 {
+            out.push_str("<gray>  W + E</gray>")
+        } else if dz == 1 {
+            out.push_str("<gray>    S</gray>")
         }
         out.push_str("\n")
         dz += 1
     }
-
-    // Bottom cardinal compass (S)
-    out.push_str("<gray>{compass_pad}S</gray>\n")
 
     // Symbol legend
     out.push_str(template(lang, MsgKey.MapLegendSymbols))

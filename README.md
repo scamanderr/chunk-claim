@@ -4,13 +4,13 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
 
 ## Features (v0.1.3)
 
-- Claim and release chunks (`/claim`, `/unclaim`) with configurable per-player quota (default: `9`).
+- Claim and release chunks (`/claim`, `/unclaim`, `/unclaim all` with 15-second confirmation) with configurable per-player quota (default: `9`).
 - Global per-player trust list (`/trust <player>`, `/untrust <player>`) with offline `/untrust` support and tab-completion.
 - Privacy-aware `/claim info` (shows trusted list only to the owner and admins; trusted players see their own access; outsiders see only the owner) and `/claim list`.
 - Administrative unclaim and interaction bypass (`/claim admin unclaim`, `chunkclaim.admin`).
 - Action-bar territory enter/leave notifications when crossing chunk borders (configurable via `show_territory_notifications`).
 - Particle chunk border visualization (`/claim show` and optional 5-second auto-display after `/claim`) color-coded by ownership (green = own, cyan = trusted, red = other, gray = wilderness).
-- Color-coded ASCII chunk minimap (`/claim map`) with cardinal compass (`N / E / S / W`), configurable grid radius (`map_radius = 4` for `9x9`), and nearby owner legend.
+- Color-coded ASCII chunk minimap (`/claim map`) with cardinal compass (`N / E / S / W`), configurable grid radius (`map_radius = 3` for `7x7`, fits in default chat), and nearby owner legend.
 - Automatic client localization (`en`, `pt`, `es`) based on each player's Minecraft client locale with configurable server fallback (`default_language = "en"`).
 - Full isolation across Overworld, Nether, and The End with exact negative-coordinate chunk math (`>> 4`, aligned with `F3 + G`).
 - Protection against:
@@ -44,7 +44,7 @@ Calcite generates `plugins/chunkclaim/config.toml` automatically:
 max_chunks_per_player = 9
 show_territory_notifications = true
 auto_show_borders_on_claim = true
-map_radius = 4
+map_radius = 3
 default_language = "en"
 ```
 
@@ -54,6 +54,7 @@ default_language = "en"
 | :--- | :--- | :--- |
 | `/claim` | Claims your current chunk (validates availability and quota) | `chunkclaim.use` |
 | `/unclaim` | Releases your current chunk (owner only) | `chunkclaim.use` |
+| `/unclaim all` | Releases all of your claimed chunks after a 15-second `/unclaim all confirm` step | `chunkclaim.use` |
 | `/trust <player>` | Authorizes an online player across all of your claimed chunks | `chunkclaim.use` |
 | `/untrust <player>` | Revokes a player's authorization (works offline too) | `chunkclaim.use` |
 | `/claim info` | Shows current chunk coordinates, owner, and trust status | `chunkclaim.use` |

@@ -6,6 +6,7 @@ import types.{
     DIM_OVERWORLD,
     DIM_NETHER,
     DIM_END,
+    UNCLAIM_ALL_CONFIRM_WINDOW_MS,
     block_to_chunk,
 }
 import store.{ClaimStore, ClaimError, UnclaimError, TrustError}
@@ -119,6 +120,49 @@ pub fn handle_unclaim(store: mut ClaimStore, ctx: CommandContext) -> CommandResp
             },
         },
     }
+}
+
+// Checks whether a /unclaim all confirmation request is still within the 15-second window
+pub fn is_unclaim_all_confirmation_valid(pending_since_ms: i64, now_ms: i64) -> bool {
+    if pending_since_ms <= 0 or now_ms < pending_since_ms {
+        return false
+    }
+    return (now_ms - pending_since_ms) <= UNCLAIM_ALL_CONFIRM_WINDOW_MS
+}
+
+// /unclaim all — step 1: validates the player owns chunks and prompts for 15-second confirmation
+pub fn handle_unclaim_all_request(store: ClaimStore, ctx: CommandContext) -> CommandResponse {
+    let count = store.owner_chunk_count(ctx.sender_uuid)
+    if count == 0 {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimAllEmpty))
+    }
+
+    return CommandResponse.success(
+        tr1(ctx.lang, MsgKey.UnclaimAllConfirmPrompt, "%count%", "{count}"),
+        false,
+    )
+}
+
+// /unclaim all confirm — step 2: releases all of the player's chunks if confirmed within 15 seconds
+pub fn handle_unclaim_all_confirm(
+    store: mut ClaimStore,
+    ctx: CommandContext,
+    pending_since_ms: i64,
+) -> CommandResponse {
+    if not is_unclaim_all_confirmation_valid(pending_since_ms, ctx.now) {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimAllExpired))
+    }
+
+    let released = store.unclaim_all(ctx.sender_uuid)
+    if released == 0 {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimAllEmpty))
+    }
+
+    let limit = store.max_chunks_per_player
+    return CommandResponse.success(
+        tr2(ctx.lang, MsgKey.UnclaimAllSuccess, "%count%", "{released}", "%limit%", "{limit}"),
+        true,
+    )
 }
 
 // /claim admin unclaim — administratively removes protection from the current chunk

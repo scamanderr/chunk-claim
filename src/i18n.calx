@@ -16,6 +16,11 @@ pub enum MsgKey {
     UnclaimSuccess
     UnclaimNotClaimed
     UnclaimNotOwner
+    UnclaimAllEmpty
+    UnclaimAllConfirmPrompt
+    UnclaimAllExpired
+    UnclaimAllSuccess
+    UnclaimUsage
     AdminUnclaimNoPerm
     AdminUnclaimSuccess
     TrustSuccess
@@ -100,6 +105,11 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.UnclaimSuccess => "Unclaimed chunk %chunk%. Quota: %count%/%limit%.",
         MsgKey.UnclaimNotClaimed => "This chunk is not claimed.",
         MsgKey.UnclaimNotOwner => "You do not own this chunk.",
+        MsgKey.UnclaimAllEmpty => "You have no claimed chunks to release.",
+        MsgKey.UnclaimAllConfirmPrompt => "Are you sure you want to unclaim all %count% chunk(s)? Run /unclaim all confirm within 15 seconds.",
+        MsgKey.UnclaimAllExpired => "No pending confirmation (or it expired). Run /unclaim all first.",
+        MsgKey.UnclaimAllSuccess => "Unclaimed all %count% chunk(s). Quota: 0/%limit%.",
+        MsgKey.UnclaimUsage => "Usage: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "You do not have permission to use admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Administratively unclaimed chunk %chunk%.",
         MsgKey.TrustSuccess => "Trusted %player% in all of your claimed chunks.",
@@ -150,6 +160,11 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.UnclaimSuccess => "Chunk %chunk% liberado. Cota: %count%/%limit%.",
         MsgKey.UnclaimNotClaimed => "Este chunk não está reivindicado.",
         MsgKey.UnclaimNotOwner => "Você não é dono deste chunk.",
+        MsgKey.UnclaimAllEmpty => "Você não possui chunks reivindicados para liberar.",
+        MsgKey.UnclaimAllConfirmPrompt => "Tem certeza que deseja liberar todos os %count% chunk(s)? Execute /unclaim all confirm em até 15 segundos.",
+        MsgKey.UnclaimAllExpired => "Nenhuma confirmação pendente (ou expirou). Execute /unclaim all primeiro.",
+        MsgKey.UnclaimAllSuccess => "Todos os %count% chunk(s) foram liberados. Cota: 0/%limit%.",
+        MsgKey.UnclaimUsage => "Uso: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "Você não tem permissão para usar admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
         MsgKey.TrustSuccess => "%player% agora tem permissão em todos os seus chunks.",
@@ -200,6 +215,11 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.UnclaimSuccess => "Chunk %chunk% liberado. Cuota: %count%/%limit%.",
         MsgKey.UnclaimNotClaimed => "Este chunk no está reclamado.",
         MsgKey.UnclaimNotOwner => "No eres dueño de este chunk.",
+        MsgKey.UnclaimAllEmpty => "No tienes chunks reclamados para liberar.",
+        MsgKey.UnclaimAllConfirmPrompt => "¿Seguro que quieres liberar todos tus %count% chunk(s)? Ejecuta /unclaim all confirm en 15 segundos.",
+        MsgKey.UnclaimAllExpired => "No hay confirmación pendiente (o expiró). Ejecuta /unclaim all primero.",
+        MsgKey.UnclaimAllSuccess => "Se liberaron todos los %count% chunk(s). Cuota: 0/%limit%.",
+        MsgKey.UnclaimUsage => "Uso: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "No tienes permiso para usar admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
         MsgKey.TrustSuccess => "Has dado permiso a %player% en todos tus chunks.",
@@ -305,6 +325,11 @@ pub fn all_msg_keys() -> List<MsgKey> {
         MsgKey.UnclaimSuccess,
         MsgKey.UnclaimNotClaimed,
         MsgKey.UnclaimNotOwner,
+        MsgKey.UnclaimAllEmpty,
+        MsgKey.UnclaimAllConfirmPrompt,
+        MsgKey.UnclaimAllExpired,
+        MsgKey.UnclaimAllSuccess,
+        MsgKey.UnclaimUsage,
         MsgKey.AdminUnclaimNoPerm,
         MsgKey.AdminUnclaimSuccess,
         MsgKey.TrustSuccess,
@@ -353,6 +378,8 @@ pub fn required_placeholders(key: MsgKey) -> List<str> {
         MsgKey.ClaimAlreadyOwnedOther => ["%owner%"],
         MsgKey.ClaimQuotaExceeded => ["%current%", "%limit%"],
         MsgKey.UnclaimSuccess => ["%chunk%", "%count%", "%limit%"],
+        MsgKey.UnclaimAllConfirmPrompt => ["%count%"],
+        MsgKey.UnclaimAllSuccess => ["%count%", "%limit%"],
         MsgKey.AdminUnclaimSuccess => ["%chunk%"],
         MsgKey.TrustSuccess => ["%player%"],
         MsgKey.TrustAlreadyTrusted => ["%player%"],

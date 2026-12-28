@@ -13,7 +13,7 @@ import chunkclaim.map.{
 fn test_map_radius_clamping_and_cardinal_compass() {
     assert(clamp_map_radius(0) == MIN_MAP_RADIUS, "radius below minimum must clamp to MIN_MAP_RADIUS")
     assert(clamp_map_radius(-5) == MIN_MAP_RADIUS, "negative radius must clamp to MIN_MAP_RADIUS")
-    assert(clamp_map_radius(DEFAULT_MAP_RADIUS) == 4, "default radius 4 must stay 4")
+    assert(clamp_map_radius(DEFAULT_MAP_RADIUS) == 3, "default radius 3 must stay 3")
     assert(clamp_map_radius(99) == MAX_MAP_RADIUS, "radius above maximum must clamp to MAX_MAP_RADIUS")
 
     assert(yaw_to_cardinal(0.0f32) == "S", "yaw 0 must face South")
@@ -56,10 +56,11 @@ fn test_render_chunk_map_symbols_legend_and_dimension_isolation() ! ClaimError {
         "N",
     )
 
-    // Header and cardinal compass markers
+    // Header and compact side compass markers
     assert(rendered.contains("Chunk Map (0, 0) [Overworld] (Facing: N)"), "header must include coords, dimension, and facing")
-    assert(rendered.contains("<gray>W </gray>"), "map must include West marker")
-    assert(rendered.contains("<gray> E</gray>"), "map must include East marker")
+    assert(rendered.contains("<gray>    N</gray>"), "map must include North marker")
+    assert(rendered.contains("<gray>  W + E</gray>"), "map must include West/East compass row")
+    assert(rendered.contains("<gray>    S</gray>"), "map must include South marker")
 
     // Symbols: center (+), own (green #), trusted (aqua #), other (red #), wilderness (gray -)
     assert(rendered.contains("<gold>+</gold>"), "map must render player center marker")

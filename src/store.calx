@@ -154,6 +154,21 @@ impl ClaimStore {
         self.remove_claim_internal(pos, owner_uuid)
     }
 
+    // Releases all chunks owned by owner_uuid across all dimensions and returns how many were removed
+    pub fn unclaim_all(mut self, owner_uuid: String) -> usize {
+        let owned = self.get_owner_chunks(owner_uuid)
+        let count = owned.len()
+        if count == 0 {
+            return 0
+        }
+
+        for pos in owned {
+            _ = self.claims_by_chunk.remove(pos)
+        }
+        _ = self.chunks_by_owner.remove(owner_uuid)
+        return count
+    }
+
     // Administratively releases a chunk regardless of who owns it
     pub fn admin_unclaim(mut self, pos: ChunkPos) ! UnclaimError {
         let owner_uuid = self.get_owner(pos) else fail UnclaimError.NotClaimed

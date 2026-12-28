@@ -80,6 +80,8 @@ import commands.{
     handle_claim_list,
     handle_trust,
     handle_unclaim,
+    handle_unclaim_all_confirm,
+    handle_unclaim_all_request,
     handle_untrust,
 }
 import events.{
@@ -111,6 +113,7 @@ pub struct ChunkClaim {
     saved: SavedClaims
     cooldown: DenyCooldown
     border_cooldown: BorderCooldown
+    pending_unclaim_all: PendingUnclaimAll
     last_chunk: LastChunk
     commands: Commands
     border_pulse_task: BorderPulseTask
@@ -135,7 +138,7 @@ pub struct Config {
     pub max_chunks_per_player: i32 = 9
     pub show_territory_notifications: bool = true
     pub auto_show_borders_on_claim: bool = true
-    pub map_radius: i32 = 4
+    pub map_radius: i32 = 3
     pub default_language: String = "en"
 }
 
@@ -161,6 +164,12 @@ pub struct DenyCooldown {
 @session(per: Owner.Player)
 pub struct BorderCooldown {
     pub last_shown_ms: i64 = 0
+}
+
+// Per-player pending timestamp for /unclaim all two-step confirmation
+@session(per: Owner.Player)
+pub struct PendingUnclaimAll {
+    pub requested_at_ms: i64 = 0
 }
 
 // Captures for repeating chunk border particle pulses
@@ -417,6 +426,20 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
                 choices.push(String("unclaim"))
             }
         }
+    } else if cmd.command == "unclaim" {
+        if arg_name == "sub" {
+            if String("all").starts_with(prefix) {
+                choices.push(String("all"))
+            }
+        } else if arg_name == "action" {
+            let sub = match arg_text(cmd, "sub") {
+                ok(v) => (v ?? String()).to_lower_root(),
+                err(_) => String(),
+            }
+            if sub == "all" and String("confirm").starts_with(prefix) {
+                choices.push(String("confirm"))
+            }
+        }
     } else if cmd.command == "trust" {
         let self_uuid = uuid_to_string(try ctx.player_uuid(p))
         let already_trusted = store.get_trusted(self_uuid)
@@ -456,7 +479,31 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
     let cctx = try make_command_ctx(ctx, p)
 
     let response = if cmd.command == "unclaim" {
-        handle_unclaim(mut store, cctx)
+        let sub = ((try arg_text(cmd, "sub")) ?? String()).to_lower_root()
+        if sub.is_empty() {
+            handle_unclaim(mut store, cctx)
+        } else if sub == "all" {
+            let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
+            if action.is_empty() {
+                let res = handle_unclaim_all_request(store, cctx)
+                if res.ok {
+                    var pending = try PendingUnclaimAll.of(ctx, p)
+                    pending.requested_at_ms = cctx.now
+                    try pending.put(ctx, p)
+                }
+                res
+            } else if action == "confirm" {
+                var pending = try PendingUnclaimAll.of(ctx, p)
+                let requested_at = pending.requested_at_ms
+                pending.requested_at_ms = 0
+                try pending.put(ctx, p)
+                handle_unclaim_all_confirm(mut store, cctx, requested_at)
+            } else {
+                fail Text.plain(tr(cctx.lang, MsgKey.UnclaimUsage))
+            }
+        } else {
+            fail Text.plain(tr(cctx.lang, MsgKey.UnclaimUsage))
+        }
     } else if cmd.command == "trust" {
         let target_name = (try arg_text(cmd, "player")) ?? String()
         if target_name.is_empty() {
@@ -571,15 +618,15 @@ impl Part for Commands {
 
         _ = try ctx.command_register(command_spec(
             [String("claim")],
-            [sub_arg, action_arg],
+            [sub_arg.copy(), action_arg.copy()],
             0,
             "chunkclaim.use",
             "region",
         ))
         _ = try ctx.command_register(command_spec(
             [String("unclaim")],
-            List<Tag>(),
-            -1,
+            [sub_arg, action_arg],
+            0,
             "chunkclaim.use",
             "region",
         ))

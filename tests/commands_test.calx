@@ -4,6 +4,8 @@ import chunkclaim.commands.{
     CommandContext,
     handle_claim,
     handle_unclaim,
+    handle_unclaim_all_request,
+    handle_unclaim_all_confirm,
     handle_admin_unclaim,
     handle_trust,
     handle_untrust,
@@ -125,4 +127,63 @@ fn test_admin_unclaim_permission_and_execution() {
     let removed = handle_admin_unclaim(mut store, admin)
     assert(removed.ok and removed.mutated, "admin unclaim should succeed and mutate state")
     assert(store.owner_chunk_count(String("uuid-alice")) == 0, "alice quota should be freed")
+}
+
+@test
+fn test_unclaim_all_two_step_confirmation_and_expiry() {
+    var store = ClaimStore.with_default_limit()
+    let alice_ow_0 = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 0, 0)
+    let alice_ow_1 = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 16, 0)
+    let alice_nether = make_ctx("uuid-alice", "Alice", false, DIM_NETHER, -16, -16)
+    let bob_ow = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 64, 64)
+
+    // Requesting /unclaim all with no chunks fails
+    let empty_req = handle_unclaim_all_request(store, alice_ow_0)
+    assert(not empty_req.ok and not empty_req.mutated, "unclaim all with 0 chunks must fail")
+
+    // Alice claims 3 chunks across dimensions; Bob claims 1 chunk
+    _ = handle_claim(mut store, alice_ow_0)
+    _ = handle_claim(mut store, alice_ow_1)
+    _ = handle_claim(mut store, alice_nether)
+    _ = handle_claim(mut store, bob_ow)
+
+    // Step 1: /unclaim all prompts for confirmation without mutating state
+    let prompt = handle_unclaim_all_request(store, alice_ow_0)
+    assert(prompt.ok and not prompt.mutated, "unclaim all prompt must succeed without mutation")
+    assert(prompt.message.contains("3") and prompt.message.contains("/unclaim all confirm"), "prompt must include chunk count and confirm command")
+    assert(store.owner_chunk_count(String("uuid-alice")) == 3, "alice chunks must remain intact before confirmation")
+
+    // Confirm without pending request fails
+    let no_pending = handle_unclaim_all_confirm(mut store, alice_ow_0, 0)
+    assert(not no_pending.ok and not no_pending.mutated, "confirm without pending request must fail")
+
+    // Confirm after 15-second window expires fails
+    let expired_ctx = CommandContext {
+        sender_uuid: String("uuid-alice"),
+        sender_name: String("Alice"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 0,
+        block_z: 0,
+        now: 1700000000 + 15001,
+    }
+    let expired = handle_unclaim_all_confirm(mut store, expired_ctx, 1700000000)
+    assert(not expired.ok and not expired.mutated, "expired confirmation must fail")
+    assert(store.owner_chunk_count(String("uuid-alice")) == 3, "expired confirmation must not release chunks")
+
+    // Confirm within 15 seconds releases all 3 chunks and preserves Bob's claim
+    let valid_ctx = CommandContext {
+        sender_uuid: String("uuid-alice"),
+        sender_name: String("Alice"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 0,
+        block_z: 0,
+        now: 1700000000 + 10000,
+    }
+    let confirmed = handle_unclaim_all_confirm(mut store, valid_ctx, 1700000000)
+    assert(confirmed.ok and confirmed.mutated, "valid confirmation must release all chunks")
+    assert(confirmed.message.contains("3") and confirmed.message.contains("0/9"), "confirmation message must report released count and reset quota")
+    assert(store.owner_chunk_count(String("uuid-alice")) == 0, "all alice chunks must be released")
+    assert(store.owner_chunk_count(String("uuid-bob")) == 1, "other players' claims must remain untouched")
 }
