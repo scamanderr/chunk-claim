@@ -2,7 +2,7 @@
 
 Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Survival (SMP) servers running on **Calcite**, written in **Calx**.
 
-## Features (v0.1.1)
+## Features (v0.1.2)
 
 - Claim and release chunks (`/claim`, `/unclaim`) with configurable per-player quota (default: `9`).
 - Global per-player trust list (`/trust <player>`, `/untrust <player>`) with offline `/untrust` support and tab-completion.
