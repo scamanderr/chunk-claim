@@ -10,6 +10,7 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
 - Administrative unclaim and interaction bypass (`/claim admin unclaim`, `chunkclaim.admin`).
 - Action-bar territory enter/leave notifications when crossing chunk borders (configurable via `show_territory_notifications`).
 - Particle chunk border visualization (`/claim show` and optional 5-second auto-display after `/claim`) color-coded by ownership (green = own, cyan = trusted, red = other, gray = wilderness).
+- Color-coded ASCII chunk minimap (`/claim map`) with cardinal compass (`N / E / S / W`), configurable grid radius (`map_radius = 4` for `9x9`), and nearby owner legend.
 - Full isolation across Overworld, Nether, and The End with exact negative-coordinate chunk math (`>> 4`, aligned with `F3 + G`).
 - Protection against:
   - Block breaking and block placing (with 1-second action-bar deny cooldown).
@@ -42,6 +43,7 @@ Calcite generates `plugins/chunkclaim/config.toml` automatically:
 max_chunks_per_player = 9
 show_territory_notifications = true
 auto_show_borders_on_claim = true
+map_radius = 4
 ```
 
 ## Commands & Permissions
@@ -55,6 +57,7 @@ auto_show_borders_on_claim = true
 | `/claim info` | Shows current chunk coordinates, owner, and trust status | `chunkclaim.use` |
 | `/claim list` | Lists your claimed chunks and remaining quota (e.g. `3/9`) | `chunkclaim.use` |
 | `/claim show` | Displays color-coded particle borders around your current chunk for 5 seconds | `chunkclaim.use` |
+| `/claim map` | Renders a color-coded ASCII chunk minimap with compass and nearby owners | `chunkclaim.use` |
 | `/claim admin unclaim` | Administratively removes protection from the current chunk | `chunkclaim.admin` |
 
 ## Building from Source
@@ -86,6 +89,7 @@ calx test tests/persistence_test.calx
 calx test tests/commands_test.calx
 calx test tests/events_test.calx
 calx test tests/borders_test.calx
+calx test tests/map_test.calx
 calx test tests/lifecycle_test.calx
 ```
 

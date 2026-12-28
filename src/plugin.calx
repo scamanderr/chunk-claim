@@ -68,6 +68,7 @@ import borders.{
     border_relation,
     chunk_border_points,
 }
+import map.{render_chunk_map, yaw_to_cardinal}
 import permissions.{can_border_affect, can_interact}
 import codec.{deserialize_store, serialize_store}
 import commands.{
@@ -133,6 +134,7 @@ pub struct Config {
     pub max_chunks_per_player: i32 = 9
     pub show_territory_notifications: bool = true
     pub auto_show_borders_on_claim: bool = true
+    pub map_radius: i32 = 4
 }
 
 @permission("chunkclaim.use")
@@ -383,7 +385,7 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
     if cmd.command == "claim" {
         let admin = try is_admin(ctx, p)
         if arg_name == "sub" {
-            for opt in ["info", "list", "show"] {
+            for opt in ["info", "list", "show", "map"] {
                 if opt.starts_with(prefix) {
                     choices.push(String(opt))
                 }
@@ -503,6 +505,14 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             try start_border_display(ctx, p, pos, color)
             try reply(ctx, Text.plain("Showing borders for chunk ({pos.chunk_x}, {pos.chunk_z}) ({label}) for 5 seconds."), false)
             return
+        } else if sub == "map" {
+            let cfg = try Config.get(ctx)
+            let loc = try ctx.player_location(p)
+            let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
+            let facing = yaw_to_cardinal(loc.yaw)
+            let markup = render_chunk_map(store, cctx.sender_uuid, pos, cfg.map_radius, facing)
+            try reply(ctx, Text.parse(markup), false)
+            return
         } else if sub == "admin" {
             let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
             if action == "unclaim" {
@@ -511,7 +521,7 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
                 fail Text.plain(String("Usage: /claim admin unclaim"))
             }
         } else {
-            fail Text.plain(String("Usage: /claim [info|list|show|admin unclaim]"))
+            fail Text.plain(String("Usage: /claim [info|list|show|map|admin unclaim]"))
         }
     }
 

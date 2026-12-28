@@ -1,0 +1,85 @@
+import chunkclaim.types.{ChunkPos, DIM_NETHER, DIM_OVERWORLD}
+import chunkclaim.store.{ClaimStore, ClaimError}
+import chunkclaim.map.{
+    DEFAULT_MAP_RADIUS,
+    MAX_MAP_RADIUS,
+    MIN_MAP_RADIUS,
+    clamp_map_radius,
+    render_chunk_map,
+    yaw_to_cardinal,
+}
+
+@test
+fn test_map_radius_clamping_and_cardinal_compass() {
+    assert(clamp_map_radius(0) == MIN_MAP_RADIUS, "radius below minimum must clamp to MIN_MAP_RADIUS")
+    assert(clamp_map_radius(-5) == MIN_MAP_RADIUS, "negative radius must clamp to MIN_MAP_RADIUS")
+    assert(clamp_map_radius(DEFAULT_MAP_RADIUS) == 4, "default radius 4 must stay 4")
+    assert(clamp_map_radius(99) == MAX_MAP_RADIUS, "radius above maximum must clamp to MAX_MAP_RADIUS")
+
+    assert(yaw_to_cardinal(0.0f32) == "S", "yaw 0 must face South")
+    assert(yaw_to_cardinal(90.0f32) == "W", "yaw 90 must face West")
+    assert(yaw_to_cardinal(180.0f32) == "N", "yaw 180 must face North")
+    assert(yaw_to_cardinal(-180.0f32) == "N", "yaw -180 must face North")
+    assert(yaw_to_cardinal(270.0f32) == "E", "yaw 270 must face East")
+    assert(yaw_to_cardinal(-90.0f32) == "E", "yaw -90 must face East")
+    assert(yaw_to_cardinal(450.0f32) == "W", "yaw 450 must normalize to West")
+}
+
+@test
+fn test_render_chunk_map_symbols_legend_and_dimension_isolation() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let charlie = String("uuid-charlie")
+
+    store.remember_name(alice, String("Alice"))
+    store.remember_name(bob, String("Bob"))
+    store.remember_name(charlie, String("<Charlie>"))
+
+    // Alice owns (0, -1) [North of center], Bob owns (1, 0) [East] and trusts Alice,
+    // Charlie owns (-1, 0) [West], and Alice also owns (0, 0) in Nether (must not appear on Overworld map)
+    try store.claim(alice, ChunkPos.new(DIM_OVERWORLD, 0, -1), 1000)
+    try store.claim(bob, ChunkPos.new(DIM_OVERWORLD, 1, 0), 1001)
+    try store.claim(charlie, ChunkPos.new(DIM_OVERWORLD, -1, 0), 1002)
+    try store.claim(alice, ChunkPos.new(DIM_NETHER, 0, 0), 1003)
+
+    match store.trust(bob, alice) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+
+    let rendered = render_chunk_map(
+        store,
+        alice,
+        ChunkPos.new(DIM_OVERWORLD, 0, 0),
+        1,
+        "N",
+    )
+
+    // Header and cardinal compass markers
+    assert(rendered.contains("Chunk Map (0, 0) [Overworld] (Facing: N)"), "header must include coords, dimension, and facing")
+    assert(rendered.contains("<gray>W </gray>"), "map must include West marker")
+    assert(rendered.contains("<gray> E</gray>"), "map must include East marker")
+
+    // Symbols: center (+), own (green #), trusted (aqua #), other (red #), wilderness (gray -)
+    assert(rendered.contains("<gold>+</gold>"), "map must render player center marker")
+    assert(rendered.contains("<green>#</green>"), "map must render own claim in green")
+    assert(rendered.contains("<aqua>#</aqua>"), "map must render trusted claim in aqua")
+    assert(rendered.contains("<red>#</red>"), "map must render foreign claim in red")
+    assert(rendered.contains("<gray>-</gray>"), "map must render wilderness in gray")
+
+    // Nearby legend includes escaped owner names with matching colors
+    assert(rendered.contains("<green>Alice</green>"), "legend must include own name in green")
+    assert(rendered.contains("<aqua>Bob</aqua>"), "legend must include trusted owner in aqua")
+    assert(rendered.contains("<red>\\<Charlie></red>"), "legend must escape '<' in player names")
+
+    // Nether map far from (0, 0) shows Nearby: none
+    let empty_nether = render_chunk_map(
+        store,
+        alice,
+        ChunkPos.new(DIM_NETHER, 10, 10),
+        1,
+        "S",
+    )
+    assert(empty_nether.contains("Nearby: </gray><gray>none</gray>"), "empty area must report Nearby: none")
+}

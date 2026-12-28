@@ -1,0 +1,163 @@
+// Pure ASCII chunk minimap renderer for /claim map
+// Produces MiniMessage-style markup for Calcite's Text.parse without host dependencies
+
+import types.{ChunkPos, DIM_END, DIM_NETHER, DIM_OVERWORLD}
+import store.{ClaimStore}
+import borders.{BorderRelation, border_relation}
+
+pub const DEFAULT_MAP_RADIUS: i32 = 4
+pub const MIN_MAP_RADIUS: i32 = 1
+pub const MAX_MAP_RADIUS: i32 = 8
+
+// Clamps a configured map radius to [MIN_MAP_RADIUS, MAX_MAP_RADIUS]
+pub fn clamp_map_radius(radius: i32) -> i32 {
+    if radius < MIN_MAP_RADIUS {
+        return MIN_MAP_RADIUS
+    }
+    if radius > MAX_MAP_RADIUS {
+        return MAX_MAP_RADIUS
+    }
+    return radius
+}
+
+// Converts Minecraft horizontal yaw (degrees) to a cardinal direction (N / E / S / W).
+// Minecraft convention: 0 = South (+Z), 90 = West (-X), 180/-180 = North (-Z), 270/-90 = East (+X).
+pub fn yaw_to_cardinal(yaw: f32) -> str {
+    var deg = yaw % 360.0f32
+    if deg < 0.0f32 {
+        deg += 360.0f32
+    }
+    if deg >= 45.0f32 and deg < 135.0f32 {
+        return "W"
+    }
+    if deg >= 135.0f32 and deg < 225.0f32 {
+        return "N"
+    }
+    if deg >= 225.0f32 and deg < 315.0f32 {
+        return "E"
+    }
+    return "S"
+}
+
+fn map_dimension_label(dimension_id: i32) -> str {
+    if dimension_id == DIM_OVERWORLD {
+        return "Overworld"
+    }
+    if dimension_id == DIM_NETHER {
+        return "Nether"
+    }
+    if dimension_id == DIM_END {
+        return "The End"
+    }
+    return "Unknown"
+}
+
+fn escape_markup(text: String) -> String {
+    return text.replace("<", "\\<")
+}
+
+fn relation_color_tag(relation: BorderRelation) -> str {
+    return match relation {
+        BorderRelation.Own => "green",
+        BorderRelation.Trusted => "aqua",
+        BorderRelation.Other => "red",
+        BorderRelation.Wilderness => "gray",
+    }
+}
+
+// Renders a (2*radius + 1) x (2*radius + 1) color-coded ASCII chunk map centered on `center`.
+// North (-Z) is at the top, South (+Z) at the bottom, West (-X) on the left, East (+X) on the right.
+pub fn render_chunk_map(
+    store: ClaimStore,
+    viewer_uuid: String,
+    center: ChunkPos,
+    radius: i32,
+    facing: str,
+) -> String {
+    let r = clamp_map_radius(radius)
+    let dim_name = map_dimension_label(center.dimension_id)
+
+    var out = "<gold>=== Chunk Map ({center.chunk_x}, {center.chunk_z}) [{dim_name}] (Facing: {facing}) ===</gold>\n"
+
+    // Track distinct nearby claim owners in discovery order for the legend
+    var seen_owners = Set<String>()
+    var legend_entries = List<String>()
+
+    // Top cardinal compass (N)
+    var compass_pad = String("  ")
+    var pad_i = 0
+    while pad_i < r {
+        compass_pad.push_str("  ")
+        pad_i += 1
+    }
+    out.push_str("<gray>{compass_pad}N</gray>\n")
+
+    var dz = -r
+    while dz <= r {
+        if dz == 0 {
+            out.push_str("<gray>W </gray>")
+        } else {
+            out.push_str("  ")
+        }
+
+        var dx = -r
+        while dx <= r {
+            let pos = ChunkPos.new(center.dimension_id, center.chunk_x + dx, center.chunk_z + dz)
+            let rel = border_relation(store, viewer_uuid, pos)
+
+            if let owner_uuid = store.get_owner(pos) {
+                if not seen_owners.contains(owner_uuid) {
+                    seen_owners.insert(owner_uuid.copy())
+                    let color = relation_color_tag(rel)
+                    let safe_name = escape_markup(store.display_name(owner_uuid))
+                    legend_entries.push("<{color}>{safe_name}</{color}>")
+                }
+            }
+
+            if dx == 0 and dz == 0 {
+                out.push_str("<gold>+</gold>")
+            } else {
+                match rel {
+                    BorderRelation.Own => out.push_str("<green>#</green>"),
+                    BorderRelation.Trusted => out.push_str("<aqua>#</aqua>"),
+                    BorderRelation.Other => out.push_str("<red>#</red>"),
+                    BorderRelation.Wilderness => out.push_str("<gray>-</gray>"),
+                }
+            }
+
+            if dx < r {
+                out.push_str(" ")
+            }
+            dx += 1
+        }
+
+        if dz == 0 {
+            out.push_str("<gray> E</gray>")
+        }
+        out.push_str("\n")
+        dz += 1
+    }
+
+    // Bottom cardinal compass (S)
+    out.push_str("<gray>{compass_pad}S</gray>\n")
+
+    // Symbol legend
+    out.push_str("<gold>+</gold><gray> You  </gray><green>#</green><gray> Own  </gray><aqua>#</aqua><gray> Trusted  </gray><red>#</red><gray> Other  </gray><gray>- Wilderness</gray>\n")
+
+    // Nearby owners legend
+    out.push_str("<gray>Nearby: </gray>")
+    if legend_entries.is_empty() {
+        out.push_str("<gray>none</gray>")
+    } else {
+        var first = true
+        for entry in legend_entries {
+            if not first {
+                out.push_str("<gray>, </gray>")
+            }
+            out.push_str(entry)
+            first = false
+        }
+    }
+
+    return out
+}
