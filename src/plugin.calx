@@ -83,7 +83,7 @@ import events.{
 
 const CLAIMS_DATA_KEY: str = "chunkclaim:claims_v1"
 
-@plugin(id: "chunkclaim", name: "Chunk Claim", version: "0.1.0")
+@plugin(id: "chunkclaim", name: "Chunk Claim", version: "0.1.1")
 pub struct ChunkClaim {
     config: Config
     use_claims: UseClaims

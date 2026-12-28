@@ -1,6 +1,6 @@
 [package]
 name = "chunkclaim"
-version = "0.1.0"
+version = "0.1.1"
 allow_unsafe_modules = ["calcite.abi"]
 
 [dependencies]
