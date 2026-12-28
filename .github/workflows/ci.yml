@@ -57,6 +57,7 @@ jobs:
           calx test tests/persistence_test.calx
           calx test tests/commands_test.calx
           calx test tests/events_test.calx
+          calx test tests/borders_test.calx
           calx test tests/lifecycle_test.calx
 
       - name: Check and build WebAssembly target

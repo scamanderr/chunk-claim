@@ -44,6 +44,7 @@ jobs:
           calx test tests/persistence_test.calx
           calx test tests/commands_test.calx
           calx test tests/events_test.calx
+          calx test tests/borders_test.calx
           calx test tests/lifecycle_test.calx
 
       - name: Check WebAssembly target
@@ -157,8 +158,10 @@ jobs:
       - name: Prepare bundle staging directory
         shell: bash
         run: |
-          mkdir -p build/chunkclaim/native
+          mkdir -p build/chunkclaim/native build/chunkclaim/assets
           cp plugin.toml build/chunkclaim/plugin.toml
+          cp assets/description.md build/chunkclaim/assets/description.md
+          cp assets/translations.json build/chunkclaim/assets/translations.json
 
       - name: Download WASM artifact
         uses: actions/download-artifact@v4
@@ -178,6 +181,7 @@ jobs:
         run: |
           ls -la build/chunkclaim
           ls -la build/chunkclaim/native
+          ls -la build/chunkclaim/assets
 
       - name: Download Calcite and pack chunkclaim.calcite
         shell: bash

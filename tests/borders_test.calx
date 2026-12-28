@@ -1,0 +1,72 @@
+import chunkclaim.types.{ChunkPos, DIM_OVERWORLD, block_to_chunk}
+import chunkclaim.store.{ClaimStore, ClaimError}
+import chunkclaim.borders.{
+    BORDER_COLOR_OTHER,
+    BORDER_COLOR_OWN,
+    BORDER_COLOR_TRUSTED,
+    BORDER_COLOR_WILDERNESS,
+    border_color,
+    border_label,
+    border_relation,
+    chunk_border_points,
+}
+
+@test
+fn test_border_relation_and_color_coding() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let charlie = String("uuid-charlie")
+
+    let claimed = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let wild = ChunkPos.new(DIM_OVERWORLD, 1, 0)
+
+    try store.claim(alice, claimed, 1000)
+    match store.trust(alice, bob) {
+        ok => {},
+        err(_) => panic("trust should succeed"),
+    }
+
+    // Owner sees green
+    let own_rel = border_relation(store, alice, claimed)
+    assert(border_color(own_rel) == BORDER_COLOR_OWN, "owner must get green border color")
+    assert(border_label(own_rel) == "your claim", "owner label mismatch")
+
+    // Trusted player sees cyan
+    let trusted_rel = border_relation(store, bob, claimed)
+    assert(border_color(trusted_rel) == BORDER_COLOR_TRUSTED, "trusted player must get cyan border color")
+    assert(border_label(trusted_rel) == "trusted claim", "trusted label mismatch")
+
+    // Outsider sees red
+    let other_rel = border_relation(store, charlie, claimed)
+    assert(border_color(other_rel) == BORDER_COLOR_OTHER, "outsider must get red border color")
+    assert(border_label(other_rel) == "claimed by another player", "other label mismatch")
+
+    // Unclaimed chunk sees gray/white wilderness preview
+    let wild_rel = border_relation(store, alice, wild)
+    assert(border_color(wild_rel) == BORDER_COLOR_WILDERNESS, "wilderness must get gray border color")
+    assert(border_label(wild_rel) == "wilderness", "wilderness label mismatch")
+}
+
+@test
+fn test_chunk_border_points_positive_and_negative_coords() {
+    // Chunk (0, 0): blocks [0, 15] -> geometric border [0.0, 16.0] x [0.0, 16.0]
+    let pos_zero = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let pts_zero = chunk_border_points(pos_zero, 64.5, 1)
+    assert(pts_zero.len() == 64, "step 1 should produce 64 unique perimeter points")
+
+    // Verify all 4 corners and bounds
+    assert(pts_zero[0].x == 0.0 and pts_zero[0].z == 0.0 and pts_zero[0].y == 64.5, "NW corner of (0,0) must be (0, 0)")
+    assert(pts_zero[16].x == 16.0 and pts_zero[16].z == 0.0, "NE corner of (0,0) must be (16, 0)")
+    assert(pts_zero[32].x == 16.0 and pts_zero[32].z == 16.0, "SE corner of (0,0) must be (16, 16)")
+    assert(pts_zero[48].x == 0.0 and pts_zero[48].z == 16.0, "SW corner of (0,0) must be (0, 16)")
+
+    // Negative chunk (-1, -1) from block (-1, -16): geometric border [-16.0, 0.0] x [-16.0, 0.0]
+    let pos_neg = block_to_chunk(DIM_OVERWORLD, -1, -16)
+    let pts_neg = chunk_border_points(pos_neg, 70.0, 2)
+    assert(pts_neg.len() == 32, "step 2 should produce 32 perimeter points")
+    assert(pts_neg[0].x == -16.0 and pts_neg[0].z == -16.0, "NW corner of (-1,-1) must be (-16, -16)")
+    assert(pts_neg[8].x == 0.0 and pts_neg[8].z == -16.0, "NE corner of (-1,-1) must be (0, -16)")
+    assert(pts_neg[16].x == 0.0 and pts_neg[16].z == 0.0, "SE corner of (-1,-1) must be (0, 0)")
+    assert(pts_neg[24].x == -16.0 and pts_neg[24].z == 0.0, "SW corner of (-1,-1) must be (-16, 0)")
+}

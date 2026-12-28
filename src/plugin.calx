@@ -26,20 +26,25 @@ import calcite.{
 }
 import std.bytes.{put_u32_le, u32_le}
 import std.math.{cos, sin}
-import calcite.attrs.{Access, Owner, Priority, config, on, permission, plugin, save, session}
+import calcite.attrs.{Access, Owner, Priority, config, nbt, on, permission, plugin, save, session, task}
 import calcite.kit.{
     CommandInput,
     Event,
+    Nbt,
     Part,
+    Particle,
+    TaskOn,
     Text,
     arg_spec,
     arg_text,
     command_spec,
     decode_record,
     encode_record,
+    from_bytes,
     is_command,
     reply,
     suggest,
+    to_bytes,
 }
 import std.nbt.{Tag}
 
@@ -53,6 +58,16 @@ import types.{
     block_to_chunk,
 }
 import store.{ClaimStore}
+import borders.{
+    BORDER_PARTICLE_SCALE,
+    BORDER_PULSE_COUNT,
+    BORDER_PULSE_INTERVAL_TICKS,
+    BORDER_SHOW_COOLDOWN_MS,
+    border_color,
+    border_label,
+    border_relation,
+    chunk_border_points,
+}
 import permissions.{can_border_affect, can_interact}
 import codec.{deserialize_store, serialize_store}
 import commands.{
@@ -93,8 +108,10 @@ pub struct ChunkClaim {
     admin_claims: AdminClaims
     saved: SavedClaims
     cooldown: DenyCooldown
+    border_cooldown: BorderCooldown
     last_chunk: LastChunk
     commands: Commands
+    border_pulse_task: BorderPulseTask
     fluid_guard: FluidGuard
     on_block_break_ev: OnBlockBreakEv
     on_block_place_ev: OnBlockPlaceEv
@@ -115,6 +132,7 @@ pub struct ChunkClaim {
 pub struct Config {
     pub max_chunks_per_player: i32 = 9
     pub show_territory_notifications: bool = true
+    pub auto_show_borders_on_claim: bool = true
 }
 
 @permission("chunkclaim.use")
@@ -133,6 +151,24 @@ pub struct SavedClaims {
 @session(per: Owner.Player)
 pub struct DenyCooldown {
     pub last_sent_ms: i64 = 0
+}
+
+// Per-player rate-limit cooldown for /claim show particle borders
+@session(per: Owner.Player)
+pub struct BorderCooldown {
+    pub last_shown_ms: i64 = 0
+}
+
+// Captures for repeating chunk border particle pulses
+@nbt
+pub struct BorderPulse {
+    pub player: Uuid
+    pub dimension_id: i32
+    pub chunk_x: i32
+    pub chunk_z: i32
+    pub base_y: f64
+    pub color: i32
+    pub remaining: i32
 }
 
 // Per-player last known chunk for territory enter/leave action-bar notifications
@@ -216,6 +252,93 @@ fn notify_denied(ctx: RegionCtx, p: Player, message: String) ! AbiError {
     try ctx.player_send(p, try Text.plain(message).component(ctx), true)
 }
 
+fn spawn_chunk_border_ring(
+    ctx: RegionCtx,
+    world: World,
+    p: Player,
+    pos: ChunkPos,
+    base_y: f64,
+    color: u32,
+) ! AbiError {
+    let particle_bytes = Particle.dust(color, BORDER_PARTICLE_SCALE).bytes()
+    let zero_spread = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for y_offset in [0.4, 1.4] {
+        let points = chunk_border_points(pos, base_y + y_offset, 1)
+        for pt in points {
+            let at = Vec3 { x: pt.x, y: pt.y, z: pt.z }
+            match ctx.particle_show(world, particle_bytes.copy(), at, zero_spread, 1, 0.0f32, 0u32, some(p)) {
+                ok => {},
+                err(_) => {},
+            }
+        }
+    }
+}
+
+fn start_border_display(
+    ctx: RegionCtx,
+    p: Player,
+    pos: ChunkPos,
+    color: u32,
+) ! AbiError {
+    let loc = try ctx.player_location(p)
+    let world = World { raw: loc.world }
+    try spawn_chunk_border_ring(ctx, world, p, pos, loc.y, color)
+
+    if BORDER_PULSE_COUNT > 1 {
+        let next = BorderPulse {
+            player: try ctx.player_uuid(p),
+            dimension_id: pos.dimension_id,
+            chunk_x: pos.chunk_x,
+            chunk_z: pos.chunk_z,
+            base_y: loc.y,
+            color: i32.wrap(color),
+            remaining: BORDER_PULSE_COUNT - 1,
+        }
+        _ = try BorderPulseTask.after(
+            ctx,
+            TaskOn.Player(p),
+            BORDER_PULSE_INTERVAL_TICKS,
+            0,
+            to_bytes(next.to_nbt()),
+        )
+    }
+}
+
+@task
+pub fn border_pulse_task(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    let ok(tag) = from_bytes(captures) else return
+    let ok(pulse) = BorderPulse.from_nbt(tag) else return
+    let ok(p) = ctx.player_by_uuid(pulse.player) else return
+    let ok(loc) = ctx.player_location(p) else return
+    let world = World { raw: loc.world }
+    let ok(dim) = world_dimension_id(ctx, world) else return
+    if dim != pulse.dimension_id {
+        return
+    }
+
+    let pos = ChunkPos.new(pulse.dimension_id, pulse.chunk_x, pulse.chunk_z)
+    try spawn_chunk_border_ring(ctx, world, p, pos, pulse.base_y, u32.wrap(pulse.color))
+
+    if pulse.remaining > 1 {
+        let next = BorderPulse {
+            player: pulse.player,
+            dimension_id: pulse.dimension_id,
+            chunk_x: pulse.chunk_x,
+            chunk_z: pulse.chunk_z,
+            base_y: pulse.base_y,
+            color: pulse.color,
+            remaining: pulse.remaining - 1,
+        }
+        _ = try BorderPulseTask.after(
+            ctx,
+            TaskOn.Player(p),
+            BORDER_PULSE_INTERVAL_TICKS,
+            0,
+            to_bytes(next.to_nbt()),
+        )
+    }
+}
+
 fn is_admin(ctx: RegionCtx, p: Player) -> bool ! AbiError {
     return try AdminClaims.check(ctx, p)
 }
@@ -260,7 +383,7 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
     if cmd.command == "claim" {
         let admin = try is_admin(ctx, p)
         if arg_name == "sub" {
-            for opt in ["info", "list"] {
+            for opt in ["info", "list", "show"] {
                 if opt.starts_with(prefix) {
                     choices.push(String(opt))
                 }
@@ -345,14 +468,41 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
         }
         handle_untrust(mut store, cctx, target_uuid, resolved_name)
     } else {
-        // /claim [info | list | admin unclaim]
+        // /claim [info | list | show | admin unclaim]
         let sub = ((try arg_text(cmd, "sub")) ?? String()).to_lower_root()
         if sub.is_empty() {
-            handle_claim(mut store, cctx)
+            let res = handle_claim(mut store, cctx)
+            if res.ok and res.mutated {
+                let cfg = try Config.get(ctx)
+                if cfg.auto_show_borders_on_claim {
+                    let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
+                    let color = border_color(border_relation(store, cctx.sender_uuid, pos))
+                    match start_border_display(ctx, p, pos, color) {
+                        ok => {},
+                        err(_) => {},
+                    }
+                }
+            }
+            res
         } else if sub == "info" {
             handle_claim_info(store, cctx)
         } else if sub == "list" {
             handle_claim_list(store, cctx)
+        } else if sub == "show" {
+            var cd = try BorderCooldown.of(ctx, p)
+            if (cctx.now - cd.last_shown_ms) < BORDER_SHOW_COOLDOWN_MS {
+                fail Text.plain(String("Please wait a moment before showing chunk borders again."))
+            }
+            cd.last_shown_ms = cctx.now
+            try cd.put(ctx, p)
+
+            let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
+            let relation = border_relation(store, cctx.sender_uuid, pos)
+            let color = border_color(relation)
+            let label = border_label(relation)
+            try start_border_display(ctx, p, pos, color)
+            try reply(ctx, Text.plain("Showing borders for chunk ({pos.chunk_x}, {pos.chunk_z}) ({label}) for 5 seconds."), false)
+            return
         } else if sub == "admin" {
             let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
             if action == "unclaim" {
@@ -361,7 +511,7 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
                 fail Text.plain(String("Usage: /claim admin unclaim"))
             }
         } else {
-            fail Text.plain(String("Usage: /claim [info|list|admin unclaim]"))
+            fail Text.plain(String("Usage: /claim [info|list|show|admin unclaim]"))
         }
     }
 

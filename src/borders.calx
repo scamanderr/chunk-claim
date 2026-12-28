@@ -1,0 +1,105 @@
+// Pure chunk border geometry and color classification for particle visualization (/claim show)
+// No Calcite host dependencies
+
+import types.{CHUNK_SIZE, ChunkPos}
+import store.{ClaimStore}
+
+// Dust particle colors (0xRRGGBB)
+pub const BORDER_COLOR_OWN: u32 = 0x22C55E
+pub const BORDER_COLOR_TRUSTED: u32 = 0x06B6D4
+pub const BORDER_COLOR_OTHER: u32 = 0xEF4444
+pub const BORDER_COLOR_WILDERNESS: u32 = 0xD4D4D8
+
+// Default rate-limit cooldown and pulse timing for /claim show
+pub const BORDER_SHOW_COOLDOWN_MS: i64 = 3000
+pub const BORDER_PULSE_COUNT: i32 = 5
+pub const BORDER_PULSE_INTERVAL_TICKS: u32 = 20
+pub const BORDER_PARTICLE_SCALE: f32 = 1.2f32
+
+pub enum BorderRelation {
+    Own
+    Trusted
+    Other
+    Wilderness
+}
+
+pub struct BorderPoint {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+// Classifies the viewer's relationship to a chunk for color-coding its border particles
+pub fn border_relation(store: ClaimStore, viewer_uuid: String, pos: ChunkPos) -> BorderRelation {
+    let claim = store.get_claim(pos) else return BorderRelation.Wilderness
+    if claim.owner_uuid == viewer_uuid {
+        return BorderRelation.Own
+    }
+    if claim.trusted.contains(viewer_uuid) {
+        return BorderRelation.Trusted
+    }
+    return BorderRelation.Other
+}
+
+// Maps a chunk relationship to its 0xRRGGBB dust color
+pub fn border_color(relation: BorderRelation) -> u32 {
+    return match relation {
+        BorderRelation.Own => BORDER_COLOR_OWN,
+        BorderRelation.Trusted => BORDER_COLOR_TRUSTED,
+        BorderRelation.Other => BORDER_COLOR_OTHER,
+        BorderRelation.Wilderness => BORDER_COLOR_WILDERNESS,
+    }
+}
+
+// Returns a human-readable label describing the chunk's border relation
+pub fn border_label(relation: BorderRelation) -> str {
+    return match relation {
+        BorderRelation.Own => "your claim",
+        BorderRelation.Trusted => "trusted claim",
+        BorderRelation.Other => "claimed by another player",
+        BorderRelation.Wilderness => "wilderness",
+    }
+}
+
+// Generates world-space perimeter points along the 4 edges of a 16x16 chunk at height y.
+// Aligned exactly with Minecraft's F3 + G chunk boundaries: [min_x, min_x + 16] x [min_z, min_z + 16].
+// Each corner is emitted once (no duplicate corner particles).
+pub fn chunk_border_points(pos: ChunkPos, y: f64, step: i32) -> List<BorderPoint> {
+    let stride = if step <= 0 { 1 } else { step }
+    let min_x = pos.min_block_x()
+    let min_z = pos.min_block_z()
+    let max_x = min_x + CHUNK_SIZE
+    let max_z = min_z + CHUNK_SIZE
+
+    var points = List<BorderPoint>()
+
+    // North edge: (min_x, min_z) -> (max_x - stride, min_z)
+    var offset = 0
+    while offset < CHUNK_SIZE {
+        points.push(BorderPoint { x: f64(min_x + offset), y: y, z: f64(min_z) })
+        offset += stride
+    }
+
+    // East edge: (max_x, min_z) -> (max_x, max_z - stride)
+    offset = 0
+    while offset < CHUNK_SIZE {
+        points.push(BorderPoint { x: f64(max_x), y: y, z: f64(min_z + offset) })
+        offset += stride
+    }
+
+    // South edge: (max_x, max_z) -> (min_x + stride, max_z)
+    offset = 0
+    while offset < CHUNK_SIZE {
+        points.push(BorderPoint { x: f64(max_x - offset), y: y, z: f64(max_z) })
+        offset += stride
+    }
+
+    // West edge: (min_x, max_z) -> (min_x, min_z + stride)
+    offset = 0
+    while offset < CHUNK_SIZE {
+        points.push(BorderPoint { x: f64(min_x), y: y, z: f64(max_z - offset) })
+        offset += stride
+    }
+
+    return points
+}
