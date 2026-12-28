@@ -59,6 +59,7 @@ jobs:
           calx test tests/events_test.calx
           calx test tests/borders_test.calx
           calx test tests/map_test.calx
+          calx test tests/i18n_test.calx
           calx test tests/lifecycle_test.calx
 
       - name: Check and build WebAssembly target

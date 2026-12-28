@@ -69,6 +69,7 @@ import borders.{
     chunk_border_points,
 }
 import map.{render_chunk_map, yaw_to_cardinal}
+import i18n.{Lang, MsgKey, resolve_lang, tr, tr1, tr3}
 import permissions.{can_border_affect, can_interact}
 import codec.{deserialize_store, serialize_store}
 import commands.{
@@ -135,6 +136,7 @@ pub struct Config {
     pub show_territory_notifications: bool = true
     pub auto_show_borders_on_claim: bool = true
     pub map_radius: i32 = 4
+    pub default_language: String = "en"
 }
 
 @permission("chunkclaim.use")
@@ -345,6 +347,18 @@ fn is_admin(ctx: RegionCtx, p: Player) -> bool ! AbiError {
     return try AdminClaims.check(ctx, p)
 }
 
+fn player_lang(ctx: RegionCtx, p: Player) -> Lang {
+    let default_lang = match Config.get(ctx) {
+        ok(cfg) => cfg.default_language,
+        err(_) => String("en"),
+    }
+    let client_locale = match ctx.player_locale(p) {
+        ok(loc) => loc,
+        err(_) => String(),
+    }
+    return resolve_lang(client_locale, default_lang)
+}
+
 fn make_command_ctx(ctx: RegionCtx, p: Player) -> CommandContext ! AbiError {
     let loc = try ctx.player_location(p)
     let dim = try world_dimension_id(ctx, World { raw: loc.world })
@@ -356,6 +370,7 @@ fn make_command_ctx(ctx: RegionCtx, p: Player) -> CommandContext ! AbiError {
         block_x: floor_coord(loc.x),
         block_z: floor_coord(loc.z),
         now: try ctx.server_now_millis(),
+        lang: player_lang(ctx, p),
     }
 }
 
@@ -445,16 +460,16 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
     } else if cmd.command == "trust" {
         let target_name = (try arg_text(cmd, "player")) ?? String()
         if target_name.is_empty() {
-            fail Text.plain(String("Usage: /trust <player>"))
+            fail Text.plain(tr(cctx.lang, MsgKey.TrustUsage))
         }
         let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
-            fail Text.plain("Player '{target_name}' must be online to trust.")
+            fail Text.plain(tr1(cctx.lang, MsgKey.TrustPlayerOffline, "%player%", target_name))
         }
         handle_trust(mut store, cctx, target_uuid, resolved_name)
     } else if cmd.command == "untrust" {
         let target_name = (try arg_text(cmd, "player")) ?? String()
         if target_name.is_empty() {
-            fail Text.plain(String("Usage: /untrust <player>"))
+            fail Text.plain(tr(cctx.lang, MsgKey.UntrustUsage))
         }
         let resolved = if let online = try resolve_player_uuid(ctx, target_name) {
             some(online)
@@ -466,11 +481,11 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             none
         }
         let (target_uuid, resolved_name) = resolved else {
-            fail Text.plain("Player '{target_name}' is not in your trust list.")
+            fail Text.plain(tr1(cctx.lang, MsgKey.UntrustNotTrusted, "%player%", target_name))
         }
         handle_untrust(mut store, cctx, target_uuid, resolved_name)
     } else {
-        // /claim [info | list | show | admin unclaim]
+        // /claim [info | list | show | map | admin unclaim]
         let sub = ((try arg_text(cmd, "sub")) ?? String()).to_lower_root()
         if sub.is_empty() {
             let res = handle_claim(mut store, cctx)
@@ -493,7 +508,7 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
         } else if sub == "show" {
             var cd = try BorderCooldown.of(ctx, p)
             if (cctx.now - cd.last_shown_ms) < BORDER_SHOW_COOLDOWN_MS {
-                fail Text.plain(String("Please wait a moment before showing chunk borders again."))
+                fail Text.plain(tr(cctx.lang, MsgKey.BorderCooldown))
             }
             cd.last_shown_ms = cctx.now
             try cd.put(ctx, p)
@@ -501,16 +516,26 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
             let relation = border_relation(store, cctx.sender_uuid, pos)
             let color = border_color(relation)
-            let label = border_label(relation)
+            let label = String(border_label(relation, cctx.lang))
             try start_border_display(ctx, p, pos, color)
-            try reply(ctx, Text.plain("Showing borders for chunk ({pos.chunk_x}, {pos.chunk_z}) ({label}) for 5 seconds."), false)
+            let msg = tr3(
+                cctx.lang,
+                MsgKey.BorderShowing,
+                "%cx%",
+                "{pos.chunk_x}",
+                "%cz%",
+                "{pos.chunk_z}",
+                "%label%",
+                label,
+            )
+            try reply(ctx, Text.plain(msg), false)
             return
         } else if sub == "map" {
             let cfg = try Config.get(ctx)
             let loc = try ctx.player_location(p)
             let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
             let facing = yaw_to_cardinal(loc.yaw)
-            let markup = render_chunk_map(store, cctx.sender_uuid, pos, cfg.map_radius, facing)
+            let markup = render_chunk_map(store, cctx.sender_uuid, pos, cfg.map_radius, facing, cctx.lang)
             try reply(ctx, Text.parse(markup), false)
             return
         } else if sub == "admin" {
@@ -518,10 +543,10 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             if action == "unclaim" {
                 handle_admin_unclaim(mut store, cctx)
             } else {
-                fail Text.plain(String("Usage: /claim admin unclaim"))
+                fail Text.plain(tr(cctx.lang, MsgKey.ClaimAdminUsage))
             }
         } else {
-            fail Text.plain(String("Usage: /claim [info|list|show|map|admin unclaim]"))
+            fail Text.plain(tr(cctx.lang, MsgKey.ClaimUsage))
         }
     }
 
@@ -677,6 +702,7 @@ pub fn on_block_break_ev(ctx: RegionCtx, e: Event) ! AbiError {
         block_x: bp.x,
         block_z: bp.z,
         now_ms: try ctx.server_now_millis(),
+        lang: player_lang(ctx, p),
     })
 
     if decision.cancelled {
@@ -703,6 +729,7 @@ pub fn on_block_place_ev(ctx: RegionCtx, e: Event) ! AbiError {
         block_x: bp.x,
         block_z: bp.z,
         now_ms: try ctx.server_now_millis(),
+        lang: player_lang(ctx, p),
     })
 
     if decision.cancelled {
@@ -734,7 +761,7 @@ pub fn on_interact_block_ev(ctx: RegionCtx, e: Event) ! AbiError {
             let adj_chunk = block_to_chunk(dim, adj.x, adj.z)
             if not can_interact(store, player_uuid, admin, clicked_chunk) or not can_interact(store, player_uuid, admin, adj_chunk) {
                 try Event.cancel(ctx, true)
-                try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+                try notify_denied(ctx, p, tr(player_lang(ctx, p), MsgKey.DenyItemUse))
                 return
             }
         }
@@ -754,6 +781,7 @@ pub fn on_interact_block_ev(ctx: RegionCtx, e: Event) ! AbiError {
         block_z: bp.z,
         target_id: target_id,
         now_ms: try ctx.server_now_millis(),
+        lang: player_lang(ctx, p),
     })
 
     if decision.cancelled {
@@ -783,7 +811,7 @@ pub fn on_interact_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
 
     if not can_interact(store, uuid_to_string(try ctx.player_uuid(p)), try is_admin(ctx, p), pos) {
         try Event.cancel(ctx, true)
-        try notify_denied(ctx, p, String("This chunk is protected. You cannot interact with entities here."))
+        try notify_denied(ctx, p, tr(player_lang(ctx, p), MsgKey.DenyEntityInteract))
     }
 }
 
@@ -807,7 +835,7 @@ pub fn on_player_use_item_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let feet_chunk = block_to_chunk(dim, floor_coord(loc.x), floor_coord(loc.z))
     if not can_interact(store, player_uuid, admin, feet_chunk) {
         try Event.cancel(ctx, true)
-        try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+        try notify_denied(ctx, p, tr(player_lang(ctx, p), MsgKey.DenyItemUse))
         return
     }
 
@@ -825,7 +853,7 @@ pub fn on_player_use_item_ev(ctx: RegionCtx, e: Event) ! AbiError {
         let target_chunk = block_to_chunk(dim, target_x, target_z)
         if not can_interact(store, player_uuid, admin, target_chunk) {
             try Event.cancel(ctx, true)
-            try notify_denied(ctx, p, String("This chunk is protected. You cannot use that item here."))
+            try notify_denied(ctx, p, tr(player_lang(ctx, p), MsgKey.DenyItemUse))
             return
         }
     }
@@ -926,6 +954,7 @@ pub fn on_player_attack_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
         entity_z: floor_coord(snap.z),
         entity_id: entity_id,
         now_ms: try ctx.server_now_millis(),
+        lang: player_lang(ctx, p),
     })
 
     if decision.cancelled {
@@ -1002,7 +1031,7 @@ fn notify_territory_change(
     }
 
     let store = try load_claim_store(ctx)
-    if let msg = territory_transition_message(store, prev_chunk, to_chunk) {
+    if let msg = territory_transition_message(store, prev_chunk, to_chunk, player_lang(ctx, p)) {
         try ctx.player_send(p, try Text.plain(msg).component(ctx), true)
     }
 }

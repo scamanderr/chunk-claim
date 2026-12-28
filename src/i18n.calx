@@ -1,0 +1,374 @@
+// Pure internationalization (i18n) message table supporting English (en),
+// Portuguese (pt / PT-BR), and Spanish (es).
+// All identifiers, comments, and default fallback strings remain in English.
+
+pub enum Lang {
+    En
+    Pt
+    Es
+}
+
+pub enum MsgKey {
+    ClaimSuccess
+    ClaimAlreadyOwnedSelf
+    ClaimAlreadyOwnedOther
+    ClaimQuotaExceeded
+    UnclaimSuccess
+    UnclaimNotClaimed
+    UnclaimNotOwner
+    AdminUnclaimNoPerm
+    AdminUnclaimSuccess
+    TrustSuccess
+    TrustSelfError
+    TrustAlreadyTrusted
+    TrustUpdateError
+    TrustUsage
+    TrustPlayerOffline
+    UntrustSuccess
+    UntrustNotTrusted
+    UntrustUsage
+    ClaimInfoWilderness
+    ClaimInfoOwner
+    ClaimInfoTrusted
+    ClaimInfoOutsider
+    ClaimInfoNone
+    ClaimListEmpty
+    ClaimListHeader
+    ClaimUsage
+    ClaimAdminUsage
+    BorderCooldown
+    BorderShowing
+    BorderLabelOwn
+    BorderLabelTrusted
+    BorderLabelOther
+    BorderLabelWilderness
+    DenyBreak
+    DenyPlace
+    DenyInteract
+    DenyItemUse
+    DenyEntityInteract
+    DenyEntityDamage
+    TerritoryEntering
+    TerritoryLeaving
+    MapHeader
+    MapLegendSymbols
+    MapNearbyPrefix
+    MapNearbyNone
+}
+
+// Parses a locale string (e.g. "pt_br", "es-MX", "en_us") into a supported Lang
+pub fn parse_lang(code: String) -> Lang? {
+    let normalized = code.to_lower_root().trim()
+    if normalized.starts_with("pt") {
+        return some(Lang.Pt)
+    }
+    if normalized.starts_with("es") {
+        return some(Lang.Es)
+    }
+    if normalized.starts_with("en") {
+        return some(Lang.En)
+    }
+    return none
+}
+
+// Resolves a player's effective language from client locale, server default, and English fallback
+pub fn resolve_lang(client_locale: String, default_language: String) -> Lang {
+    if let client = parse_lang(client_locale) {
+        return client
+    }
+    if let fallback = parse_lang(default_language) {
+        return fallback
+    }
+    return Lang.En
+}
+
+// Returns the localized template string for a given language and message key
+pub fn template(lang: Lang, key: MsgKey) -> str {
+    return match lang {
+        Lang.En => template_en(key),
+        Lang.Pt => template_pt(key),
+        Lang.Es => template_es(key),
+    }
+}
+
+fn template_en(key: MsgKey) -> str {
+    return match key {
+        MsgKey.ClaimSuccess => "Claimed chunk %chunk%. Quota: %count%/%limit%.",
+        MsgKey.ClaimAlreadyOwnedSelf => "You already own this chunk.",
+        MsgKey.ClaimAlreadyOwnedOther => "This chunk is already claimed by %owner%.",
+        MsgKey.ClaimQuotaExceeded => "Chunk limit reached (%current%/%limit%). Use /unclaim to free a chunk first.",
+        MsgKey.UnclaimSuccess => "Unclaimed chunk %chunk%. Quota: %count%/%limit%.",
+        MsgKey.UnclaimNotClaimed => "This chunk is not claimed.",
+        MsgKey.UnclaimNotOwner => "You do not own this chunk.",
+        MsgKey.AdminUnclaimNoPerm => "You do not have permission to use admin unclaim.",
+        MsgKey.AdminUnclaimSuccess => "Administratively unclaimed chunk %chunk%.",
+        MsgKey.TrustSuccess => "Trusted %player% in all of your claimed chunks.",
+        MsgKey.TrustSelfError => "You cannot trust yourself.",
+        MsgKey.TrustAlreadyTrusted => "%player% is already trusted.",
+        MsgKey.TrustUpdateError => "Unable to update trust list.",
+        MsgKey.TrustUsage => "Usage: /trust <player>",
+        MsgKey.TrustPlayerOffline => "Player '%player%' must be online to trust.",
+        MsgKey.UntrustSuccess => "Revoked trust for %player% in all of your claimed chunks.",
+        MsgKey.UntrustNotTrusted => "%player% is not in your trust list.",
+        MsgKey.UntrustUsage => "Usage: /untrust <player>",
+        MsgKey.ClaimInfoWilderness => "Chunk %chunk% is unclaimed (wilderness).",
+        MsgKey.ClaimInfoOwner => "Chunk %chunk% | Owner: %owner% | Trusted: %trusted%",
+        MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Owner: %owner% | Access: trusted",
+        MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Owner: %owner%",
+        MsgKey.ClaimInfoNone => "none",
+        MsgKey.ClaimListEmpty => "You have no claimed chunks (0/%limit%).",
+        MsgKey.ClaimListHeader => "Your claimed chunks (%count%/%limit%):",
+        MsgKey.ClaimUsage => "Usage: /claim [info|list|show|map|admin unclaim]",
+        MsgKey.ClaimAdminUsage => "Usage: /claim admin unclaim",
+        MsgKey.BorderCooldown => "Please wait a moment before showing chunk borders again.",
+        MsgKey.BorderShowing => "Showing borders for chunk (%cx%, %cz%) (%label%) for 5 seconds.",
+        MsgKey.BorderLabelOwn => "your claim",
+        MsgKey.BorderLabelTrusted => "trusted claim",
+        MsgKey.BorderLabelOther => "claimed by another player",
+        MsgKey.BorderLabelWilderness => "wilderness",
+        MsgKey.DenyBreak => "This chunk is protected. You cannot break blocks here.",
+        MsgKey.DenyPlace => "This chunk is protected. You cannot place blocks here.",
+        MsgKey.DenyInteract => "This chunk is protected. You cannot interact here.",
+        MsgKey.DenyItemUse => "This chunk is protected. You cannot use that item here.",
+        MsgKey.DenyEntityInteract => "This chunk is protected. You cannot interact with entities here.",
+        MsgKey.DenyEntityDamage => "This chunk is protected. You cannot harm entities here.",
+        MsgKey.TerritoryEntering => "Entering %owner%'s claim",
+        MsgKey.TerritoryLeaving => "Leaving %owner%'s claim (Wilderness)",
+        MsgKey.MapHeader => "=== Chunk Map (%cx%, %cz%) [%dim%] (Facing: %facing%) ===",
+        MsgKey.MapLegendSymbols => "<gold>+</gold><gray> You  </gray><green>#</green><gray> Own  </gray><aqua>#</aqua><gray> Trusted  </gray><red>#</red><gray> Other  </gray><gray>- Wilderness</gray>",
+        MsgKey.MapNearbyPrefix => "Nearby: ",
+        MsgKey.MapNearbyNone => "none",
+    }
+}
+
+fn template_pt(key: MsgKey) -> str {
+    return match key {
+        MsgKey.ClaimSuccess => "Chunk %chunk% reivindicado. Cota: %count%/%limit%.",
+        MsgKey.ClaimAlreadyOwnedSelf => "Você já é dono deste chunk.",
+        MsgKey.ClaimAlreadyOwnedOther => "Este chunk já foi reivindicado por %owner%.",
+        MsgKey.ClaimQuotaExceeded => "Limite de chunks atingido (%current%/%limit%). Use /unclaim para liberar um chunk primeiro.",
+        MsgKey.UnclaimSuccess => "Chunk %chunk% liberado. Cota: %count%/%limit%.",
+        MsgKey.UnclaimNotClaimed => "Este chunk não está reivindicado.",
+        MsgKey.UnclaimNotOwner => "Você não é dono deste chunk.",
+        MsgKey.AdminUnclaimNoPerm => "Você não tem permissão para usar admin unclaim.",
+        MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
+        MsgKey.TrustSuccess => "%player% agora tem permissão em todos os seus chunks.",
+        MsgKey.TrustSelfError => "Você não pode adicionar a si mesmo na lista de confiança.",
+        MsgKey.TrustAlreadyTrusted => "%player% já está na sua lista de confiança.",
+        MsgKey.TrustUpdateError => "Não foi possível atualizar a lista de confiança.",
+        MsgKey.TrustUsage => "Uso: /trust <jogador>",
+        MsgKey.TrustPlayerOffline => "O jogador '%player%' precisa estar online para receber confiança.",
+        MsgKey.UntrustSuccess => "Permissão de %player% removida de todos os seus chunks.",
+        MsgKey.UntrustNotTrusted => "%player% não está na sua lista de confiança.",
+        MsgKey.UntrustUsage => "Uso: /untrust <jogador>",
+        MsgKey.ClaimInfoWilderness => "Chunk %chunk% está livre (wilderness).",
+        MsgKey.ClaimInfoOwner => "Chunk %chunk% | Dono: %owner% | Confiáveis: %trusted%",
+        MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Dono: %owner% | Acesso: confiável",
+        MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Dono: %owner%",
+        MsgKey.ClaimInfoNone => "nenhum",
+        MsgKey.ClaimListEmpty => "Você não possui chunks reivindicados (0/%limit%).",
+        MsgKey.ClaimListHeader => "Seus chunks reivindicados (%count%/%limit%):",
+        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|admin unclaim]",
+        MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.BorderCooldown => "Aguarde um momento antes de exibir as bordas do chunk novamente.",
+        MsgKey.BorderShowing => "Exibindo bordas do chunk (%cx%, %cz%) (%label%) por 5 segundos.",
+        MsgKey.BorderLabelOwn => "seu terreno",
+        MsgKey.BorderLabelTrusted => "terreno confiável",
+        MsgKey.BorderLabelOther => "terreno de outro jogador",
+        MsgKey.BorderLabelWilderness => "terreno livre",
+        MsgKey.DenyBreak => "Este chunk está protegido. Você não pode quebrar blocos aqui.",
+        MsgKey.DenyPlace => "Este chunk está protegido. Você não pode colocar blocos aqui.",
+        MsgKey.DenyInteract => "Este chunk está protegido. Você não pode interagir aqui.",
+        MsgKey.DenyItemUse => "Este chunk está protegido. Você não pode usar este item aqui.",
+        MsgKey.DenyEntityInteract => "Este chunk está protegido. Você não pode interagir com entidades aqui.",
+        MsgKey.DenyEntityDamage => "Este chunk está protegido. Você não pode ferir entidades aqui.",
+        MsgKey.TerritoryEntering => "Entrando no terreno de %owner%",
+        MsgKey.TerritoryLeaving => "Saindo do terreno de %owner% (Área livre)",
+        MsgKey.MapHeader => "=== Mapa de Chunks (%cx%, %cz%) [%dim%] (Direção: %facing%) ===",
+        MsgKey.MapLegendSymbols => "<gold>+</gold><gray> Você  </gray><green>#</green><gray> Seu  </gray><aqua>#</aqua><gray> Confiável  </gray><red>#</red><gray> Outro  </gray><gray>- Livre</gray>",
+        MsgKey.MapNearbyPrefix => "Próximos: ",
+        MsgKey.MapNearbyNone => "nenhum",
+    }
+}
+
+fn template_es(key: MsgKey) -> str {
+    return match key {
+        MsgKey.ClaimSuccess => "Chunk %chunk% reclamado. Cuota: %count%/%limit%.",
+        MsgKey.ClaimAlreadyOwnedSelf => "Ya eres dueño de este chunk.",
+        MsgKey.ClaimAlreadyOwnedOther => "Este chunk ya está reclamado por %owner%.",
+        MsgKey.ClaimQuotaExceeded => "Límite de chunks alcanzado (%current%/%limit%). Usa /unclaim para liberar un chunk primero.",
+        MsgKey.UnclaimSuccess => "Chunk %chunk% liberado. Cuota: %count%/%limit%.",
+        MsgKey.UnclaimNotClaimed => "Este chunk no está reclamado.",
+        MsgKey.UnclaimNotOwner => "No eres dueño de este chunk.",
+        MsgKey.AdminUnclaimNoPerm => "No tienes permiso para usar admin unclaim.",
+        MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
+        MsgKey.TrustSuccess => "Has dado permiso a %player% en todos tus chunks.",
+        MsgKey.TrustSelfError => "No puedes darte permiso a ti mismo.",
+        MsgKey.TrustAlreadyTrusted => "%player% ya está en tu lista de confianza.",
+        MsgKey.TrustUpdateError => "No se pudo actualizar la lista de confianza.",
+        MsgKey.TrustUsage => "Uso: /trust <jugador>",
+        MsgKey.TrustPlayerOffline => "El jugador '%player%' debe estar en línea para darle permiso.",
+        MsgKey.UntrustSuccess => "Permiso de %player% revocado en todos tus chunks.",
+        MsgKey.UntrustNotTrusted => "%player% no está en tu lista de confianza.",
+        MsgKey.UntrustUsage => "Uso: /untrust <jugador>",
+        MsgKey.ClaimInfoWilderness => "Chunk %chunk% no está reclamado (tierra libre).",
+        MsgKey.ClaimInfoOwner => "Chunk %chunk% | Dueño: %owner% | Confianza: %trusted%",
+        MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Dueño: %owner% | Acceso: confianza",
+        MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Dueño: %owner%",
+        MsgKey.ClaimInfoNone => "ninguno",
+        MsgKey.ClaimListEmpty => "No tienes chunks reclamados (0/%limit%).",
+        MsgKey.ClaimListHeader => "Tus chunks reclamados (%count%/%limit%):",
+        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|admin unclaim]",
+        MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.BorderCooldown => "Espera un momento antes de mostrar los bordes del chunk nuevamente.",
+        MsgKey.BorderShowing => "Mostrando bordes del chunk (%cx%, %cz%) (%label%) durante 5 segundos.",
+        MsgKey.BorderLabelOwn => "tu terreno",
+        MsgKey.BorderLabelTrusted => "terreno con permiso",
+        MsgKey.BorderLabelOther => "terreno de otro jugador",
+        MsgKey.BorderLabelWilderness => "tierra libre",
+        MsgKey.DenyBreak => "Este chunk está protegido. No puedes romper bloques aquí.",
+        MsgKey.DenyPlace => "Este chunk está protegido. No puedes colocar bloques aquí.",
+        MsgKey.DenyInteract => "Este chunk está protegido. No puedes interactuar aquí.",
+        MsgKey.DenyItemUse => "Este chunk está protegido. No puedes usar ese objeto aquí.",
+        MsgKey.DenyEntityInteract => "Este chunk está protegido. No puedes interactuar con entidades aquí.",
+        MsgKey.DenyEntityDamage => "Este chunk está protegido. No puedes dañar entidades aquí.",
+        MsgKey.TerritoryEntering => "Entrando al terreno de %owner%",
+        MsgKey.TerritoryLeaving => "Saliendo del terreno de %owner% (Tierra libre)",
+        MsgKey.MapHeader => "=== Mapa de Chunks (%cx%, %cz%) [%dim%] (Dirección: %facing%) ===",
+        MsgKey.MapLegendSymbols => "<gold>+</gold><gray> Tú  </gray><green>#</green><gray> Tuyo  </gray><aqua>#</aqua><gray> Confianza  </gray><red>#</red><gray> Otro  </gray><gray>- Libre</gray>",
+        MsgKey.MapNearbyPrefix => "Cercanos: ",
+        MsgKey.MapNearbyNone => "ninguno",
+    }
+}
+
+// Returns a localized message with no placeholders
+pub fn tr(lang: Lang, key: MsgKey) -> String {
+    return String(template(lang, key))
+}
+
+// Replaces 1 placeholder in a localized message template
+pub fn tr1(lang: Lang, key: MsgKey, k1: str, v1: String) -> String {
+    return String(template(lang, key)).replace(k1, v1)
+}
+
+// Replaces 2 placeholders in a localized message template
+pub fn tr2(lang: Lang, key: MsgKey, k1: str, v1: String, k2: str, v2: String) -> String {
+    return String(template(lang, key)).replace(k1, v1).replace(k2, v2)
+}
+
+// Replaces 3 placeholders in a localized message template
+pub fn tr3(
+    lang: Lang,
+    key: MsgKey,
+    k1: str,
+    v1: String,
+    k2: str,
+    v2: String,
+    k3: str,
+    v3: String,
+) -> String {
+    var out = String(template(lang, key))
+    out = out.replace(k1, v1)
+    out = out.replace(k2, v2)
+    out = out.replace(k3, v3)
+    return out
+}
+
+// Replaces 4 placeholders in a localized message template
+pub fn tr4(
+    lang: Lang,
+    key: MsgKey,
+    k1: str,
+    v1: String,
+    k2: str,
+    v2: String,
+    k3: str,
+    v3: String,
+    k4: str,
+    v4: String,
+) -> String {
+    var out = String(template(lang, key))
+    out = out.replace(k1, v1)
+    out = out.replace(k2, v2)
+    out = out.replace(k3, v3)
+    out = out.replace(k4, v4)
+    return out
+}
+
+// Returns every MsgKey for automated translation completeness tests
+pub fn all_msg_keys() -> List<MsgKey> {
+    return [
+        MsgKey.ClaimSuccess,
+        MsgKey.ClaimAlreadyOwnedSelf,
+        MsgKey.ClaimAlreadyOwnedOther,
+        MsgKey.ClaimQuotaExceeded,
+        MsgKey.UnclaimSuccess,
+        MsgKey.UnclaimNotClaimed,
+        MsgKey.UnclaimNotOwner,
+        MsgKey.AdminUnclaimNoPerm,
+        MsgKey.AdminUnclaimSuccess,
+        MsgKey.TrustSuccess,
+        MsgKey.TrustSelfError,
+        MsgKey.TrustAlreadyTrusted,
+        MsgKey.TrustUpdateError,
+        MsgKey.TrustUsage,
+        MsgKey.TrustPlayerOffline,
+        MsgKey.UntrustSuccess,
+        MsgKey.UntrustNotTrusted,
+        MsgKey.UntrustUsage,
+        MsgKey.ClaimInfoWilderness,
+        MsgKey.ClaimInfoOwner,
+        MsgKey.ClaimInfoTrusted,
+        MsgKey.ClaimInfoOutsider,
+        MsgKey.ClaimInfoNone,
+        MsgKey.ClaimListEmpty,
+        MsgKey.ClaimListHeader,
+        MsgKey.ClaimUsage,
+        MsgKey.ClaimAdminUsage,
+        MsgKey.BorderCooldown,
+        MsgKey.BorderShowing,
+        MsgKey.BorderLabelOwn,
+        MsgKey.BorderLabelTrusted,
+        MsgKey.BorderLabelOther,
+        MsgKey.BorderLabelWilderness,
+        MsgKey.DenyBreak,
+        MsgKey.DenyPlace,
+        MsgKey.DenyInteract,
+        MsgKey.DenyItemUse,
+        MsgKey.DenyEntityInteract,
+        MsgKey.DenyEntityDamage,
+        MsgKey.TerritoryEntering,
+        MsgKey.TerritoryLeaving,
+        MsgKey.MapHeader,
+        MsgKey.MapLegendSymbols,
+        MsgKey.MapNearbyPrefix,
+        MsgKey.MapNearbyNone,
+    ]
+}
+
+// Returns the required placeholder tokens for a given MsgKey
+pub fn required_placeholders(key: MsgKey) -> List<str> {
+    return match key {
+        MsgKey.ClaimSuccess => ["%chunk%", "%count%", "%limit%"],
+        MsgKey.ClaimAlreadyOwnedOther => ["%owner%"],
+        MsgKey.ClaimQuotaExceeded => ["%current%", "%limit%"],
+        MsgKey.UnclaimSuccess => ["%chunk%", "%count%", "%limit%"],
+        MsgKey.AdminUnclaimSuccess => ["%chunk%"],
+        MsgKey.TrustSuccess => ["%player%"],
+        MsgKey.TrustAlreadyTrusted => ["%player%"],
+        MsgKey.TrustPlayerOffline => ["%player%"],
+        MsgKey.UntrustSuccess => ["%player%"],
+        MsgKey.UntrustNotTrusted => ["%player%"],
+        MsgKey.ClaimInfoWilderness => ["%chunk%"],
+        MsgKey.ClaimInfoOwner => ["%chunk%", "%owner%", "%trusted%"],
+        MsgKey.ClaimInfoTrusted => ["%chunk%", "%owner%"],
+        MsgKey.ClaimInfoOutsider => ["%chunk%", "%owner%"],
+        MsgKey.ClaimListEmpty => ["%limit%"],
+        MsgKey.ClaimListHeader => ["%count%", "%limit%"],
+        MsgKey.BorderShowing => ["%cx%", "%cz%", "%label%"],
+        MsgKey.TerritoryEntering => ["%owner%"],
+        MsgKey.TerritoryLeaving => ["%owner%"],
+        MsgKey.MapHeader => ["%cx%", "%cz%", "%dim%", "%facing%"],
+        _ => List<str>(),
+    }
+}

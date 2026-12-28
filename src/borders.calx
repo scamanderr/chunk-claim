@@ -3,6 +3,7 @@
 
 import types.{CHUNK_SIZE, ChunkPos}
 import store.{ClaimStore}
+import i18n.{Lang, MsgKey, template}
 
 // Dust particle colors (0xRRGGBB)
 pub const BORDER_COLOR_OWN: u32 = 0x22C55E
@@ -51,13 +52,13 @@ pub fn border_color(relation: BorderRelation) -> u32 {
     }
 }
 
-// Returns a human-readable label describing the chunk's border relation
-pub fn border_label(relation: BorderRelation) -> str {
+// Returns a localized human-readable label describing the chunk's border relation
+pub fn border_label(relation: BorderRelation, lang: Lang = Lang.En) -> str {
     return match relation {
-        BorderRelation.Own => "your claim",
-        BorderRelation.Trusted => "trusted claim",
-        BorderRelation.Other => "claimed by another player",
-        BorderRelation.Wilderness => "wilderness",
+        BorderRelation.Own => template(lang, MsgKey.BorderLabelOwn),
+        BorderRelation.Trusted => template(lang, MsgKey.BorderLabelTrusted),
+        BorderRelation.Other => template(lang, MsgKey.BorderLabelOther),
+        BorderRelation.Wilderness => template(lang, MsgKey.BorderLabelWilderness),
     }
 }
 

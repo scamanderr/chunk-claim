@@ -9,6 +9,7 @@ import types.{
     block_to_chunk,
 }
 import store.{ClaimStore, ClaimError, UnclaimError, TrustError}
+import i18n.{Lang, MsgKey, tr, tr1, tr2, tr3}
 
 pub struct CommandContext {
     pub sender_uuid: String
@@ -18,6 +19,7 @@ pub struct CommandContext {
     pub block_x: i32
     pub block_z: i32
     pub now: i64
+    pub lang: Lang = Lang.En
 }
 
 pub struct CommandResponse {
@@ -73,21 +75,21 @@ pub fn handle_claim(store: mut ClaimStore, ctx: CommandContext) -> CommandRespon
             let limit = store.max_chunks_per_player
             let label = format_chunk(pos)
             return CommandResponse.success(
-                "Claimed chunk {label}. Quota: {count}/{limit}.",
+                tr3(ctx.lang, MsgKey.ClaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", "{limit}"),
                 true,
             )
         },
         err(e) => match e {
             ClaimError.AlreadyClaimed { owner_uuid } => {
                 if owner_uuid == ctx.sender_uuid {
-                    return CommandResponse.error(String("You already own this chunk."))
+                    return CommandResponse.error(tr(ctx.lang, MsgKey.ClaimAlreadyOwnedSelf))
                 }
                 let owner_name = store.display_name(owner_uuid)
-                return CommandResponse.error("This chunk is already claimed by {owner_name}.")
+                return CommandResponse.error(tr1(ctx.lang, MsgKey.ClaimAlreadyOwnedOther, "%owner%", owner_name))
             },
             ClaimError.QuotaExceeded { current, limit } => {
                 return CommandResponse.error(
-                    "Chunk limit reached ({current}/{limit}). Use /unclaim to free a chunk first.",
+                    tr2(ctx.lang, MsgKey.ClaimQuotaExceeded, "%current%", "{current}", "%limit%", "{limit}"),
                 )
             },
         },
@@ -104,16 +106,16 @@ pub fn handle_unclaim(store: mut ClaimStore, ctx: CommandContext) -> CommandResp
             let limit = store.max_chunks_per_player
             let label = format_chunk(pos)
             return CommandResponse.success(
-                "Unclaimed chunk {label}. Quota: {count}/{limit}.",
+                tr3(ctx.lang, MsgKey.UnclaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", "{limit}"),
                 true,
             )
         },
         err(e) => match e {
             UnclaimError.NotClaimed => {
-                return CommandResponse.error(String("This chunk is not claimed."))
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
             },
             UnclaimError.NotOwner { owner_uuid: _ } => {
-                return CommandResponse.error(String("You do not own this chunk."))
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotOwner))
             },
         },
     }
@@ -122,7 +124,7 @@ pub fn handle_unclaim(store: mut ClaimStore, ctx: CommandContext) -> CommandResp
 // /claim admin unclaim — administratively removes protection from the current chunk
 pub fn handle_admin_unclaim(store: mut ClaimStore, ctx: CommandContext) -> CommandResponse {
     if not ctx.is_admin {
-        return CommandResponse.error(String("You do not have permission to use admin unclaim."))
+        return CommandResponse.error(tr(ctx.lang, MsgKey.AdminUnclaimNoPerm))
     }
 
     let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
@@ -130,12 +132,12 @@ pub fn handle_admin_unclaim(store: mut ClaimStore, ctx: CommandContext) -> Comma
         ok => {
             let label = format_chunk(pos)
             return CommandResponse.success(
-                "Administratively unclaimed chunk {label}.",
+                tr1(ctx.lang, MsgKey.AdminUnclaimSuccess, "%chunk%", label),
                 true,
             )
         },
         err(_) => {
-            return CommandResponse.error(String("This chunk is not claimed."))
+            return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
         },
     }
 }
@@ -152,19 +154,19 @@ pub fn handle_trust(
             store.remember_name(ctx.sender_uuid, ctx.sender_name)
             store.remember_name(target_uuid, target_name)
             return CommandResponse.success(
-                "Trusted {target_name} in all of your claimed chunks.",
+                tr1(ctx.lang, MsgKey.TrustSuccess, "%player%", target_name.copy()),
                 true,
             )
         },
         err(e) => match e {
             TrustError.CannotTrustSelf => {
-                return CommandResponse.error(String("You cannot trust yourself."))
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustSelfError))
             },
             TrustError.AlreadyTrusted => {
-                return CommandResponse.error("{target_name} is already trusted.")
+                return CommandResponse.error(tr1(ctx.lang, MsgKey.TrustAlreadyTrusted, "%player%", target_name.copy()))
             },
             TrustError.NotTrusted => {
-                return CommandResponse.error(String("Unable to update trust list."))
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustUpdateError))
             },
         },
     }
@@ -180,16 +182,16 @@ pub fn handle_untrust(
     match store.untrust(ctx.sender_uuid, target_uuid) {
         ok => {
             return CommandResponse.success(
-                "Revoked trust for {target_name} in all of your claimed chunks.",
+                tr1(ctx.lang, MsgKey.UntrustSuccess, "%player%", target_name.copy()),
                 true,
             )
         },
         err(e) => match e {
             TrustError.NotTrusted => {
-                return CommandResponse.error("{target_name} is not in your trust list.")
+                return CommandResponse.error(tr1(ctx.lang, MsgKey.UntrustNotTrusted, "%player%", target_name.copy()))
             },
             _ => {
-                return CommandResponse.error(String("Unable to update trust list."))
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustUpdateError))
             },
         },
     }
@@ -201,14 +203,14 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
     let label = format_chunk(pos)
 
     let claim = store.get_claim(pos) else {
-        return CommandResponse.success("Chunk {label} is unclaimed (wilderness).", false)
+        return CommandResponse.success(tr1(ctx.lang, MsgKey.ClaimInfoWilderness, "%chunk%", label), false)
     }
 
     let owner_display = store.display_name(claim.owner_uuid)
     let is_owner = claim.owner_uuid == ctx.sender_uuid
 
     if is_owner or ctx.is_admin {
-        var trusted_text = String("none")
+        var trusted_text = tr(ctx.lang, MsgKey.ClaimInfoNone)
         if claim.trusted.len() > 0 {
             var joined = String("")
             var first = true
@@ -223,20 +225,20 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
         }
 
         return CommandResponse.success(
-            "Chunk {label} | Owner: {owner_display} | Trusted: {trusted_text}",
+            tr3(ctx.lang, MsgKey.ClaimInfoOwner, "%chunk%", label, "%owner%", owner_display, "%trusted%", trusted_text),
             false,
         )
     }
 
     if claim.trusted.contains(ctx.sender_uuid) {
         return CommandResponse.success(
-            "Chunk {label} | Owner: {owner_display} | Access: trusted",
+            tr2(ctx.lang, MsgKey.ClaimInfoTrusted, "%chunk%", label, "%owner%", owner_display),
             false,
         )
     }
 
     return CommandResponse.success(
-        "Chunk {label} | Owner: {owner_display}",
+        tr2(ctx.lang, MsgKey.ClaimInfoOutsider, "%chunk%", label, "%owner%", owner_display),
         false,
     )
 }
@@ -249,12 +251,12 @@ pub fn handle_claim_list(store: ClaimStore, ctx: CommandContext) -> CommandRespo
 
     if count == 0 {
         return CommandResponse.success(
-            "You have no claimed chunks (0/{limit}).",
+            tr1(ctx.lang, MsgKey.ClaimListEmpty, "%limit%", "{limit}"),
             false,
         )
     }
 
-    var out = "Your claimed chunks ({count}/{limit}):"
+    var out = tr2(ctx.lang, MsgKey.ClaimListHeader, "%count%", "{count}", "%limit%", "{limit}")
     for pos in chunks {
         let label = format_chunk(pos)
         out.push_str("\n- {label}")

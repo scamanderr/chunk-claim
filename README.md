@@ -11,6 +11,7 @@ Simple, fast, and safe `16x16` chunk land protection plugin for Minecraft Surviv
 - Action-bar territory enter/leave notifications when crossing chunk borders (configurable via `show_territory_notifications`).
 - Particle chunk border visualization (`/claim show` and optional 5-second auto-display after `/claim`) color-coded by ownership (green = own, cyan = trusted, red = other, gray = wilderness).
 - Color-coded ASCII chunk minimap (`/claim map`) with cardinal compass (`N / E / S / W`), configurable grid radius (`map_radius = 4` for `9x9`), and nearby owner legend.
+- Automatic client localization (`en`, `pt`, `es`) based on each player's Minecraft client locale with configurable server fallback (`default_language = "en"`).
 - Full isolation across Overworld, Nether, and The End with exact negative-coordinate chunk math (`>> 4`, aligned with `F3 + G`).
 - Protection against:
   - Block breaking and block placing (with 1-second action-bar deny cooldown).
@@ -44,6 +45,7 @@ max_chunks_per_player = 9
 show_territory_notifications = true
 auto_show_borders_on_claim = true
 map_radius = 4
+default_language = "en"
 ```
 
 ## Commands & Permissions
@@ -90,6 +92,7 @@ calx test tests/commands_test.calx
 calx test tests/events_test.calx
 calx test tests/borders_test.calx
 calx test tests/map_test.calx
+calx test tests/i18n_test.calx
 calx test tests/lifecycle_test.calx
 ```
 

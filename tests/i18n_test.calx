@@ -1,0 +1,72 @@
+import chunkclaim.i18n.{
+    Lang,
+    MsgKey,
+    all_msg_keys,
+    required_placeholders,
+    resolve_lang,
+    template,
+    tr1,
+    tr3,
+}
+
+@test
+fn test_locale_resolution_and_fallbacks() {
+    assert(resolve_lang(String("pt_br"), String("en")) == Lang.Pt, "pt_br must resolve to Portuguese")
+    assert(resolve_lang(String("PT-PT"), String("en")) == Lang.Pt, "PT-PT must resolve to Portuguese")
+    assert(resolve_lang(String("es_mx"), String("en")) == Lang.Es, "es_mx must resolve to Spanish")
+    assert(resolve_lang(String("en_gb"), String("pt")) == Lang.En, "en_gb must resolve to English")
+
+    // Unknown client locale falls back to server default_language
+    assert(resolve_lang(String("fr_fr"), String("pt")) == Lang.Pt, "unknown client locale must use default_language")
+    assert(resolve_lang(String(""), String("es")) == Lang.Es, "empty client locale must use default_language")
+
+    // Unknown client and unknown default fall back to English
+    assert(resolve_lang(String("de_de"), String("ja")) == Lang.En, "unknown default must fall back to English")
+}
+
+@test
+fn test_all_translations_complete_and_placeholders_valid() {
+    let langs = [Lang.En, Lang.Pt, Lang.Es]
+    let keys = all_msg_keys()
+    assert(keys.len() >= 40, "expected full message key coverage")
+
+    for key in keys {
+        let placeholders = required_placeholders(key)
+        for lang in langs {
+            let text = String(template(lang, key))
+            assert(not text.is_empty(), "every translation must be non-empty")
+
+            var replaced = text.copy()
+            for ph in placeholders {
+                assert(text.contains(ph), "translation is missing required placeholder")
+                replaced = replaced.replace(ph, String("VAL"))
+            }
+
+            // Ensure no stray unreplaced '%' placeholders remain
+            assert(not replaced.contains("%"), "translation contains unexpected '%' placeholder")
+        }
+    }
+}
+
+@test
+fn test_placeholder_formatting_across_languages() {
+    let en = tr1(Lang.En, MsgKey.TerritoryEntering, "%owner%", String("Alice"))
+    let pt = tr1(Lang.Pt, MsgKey.TerritoryEntering, "%owner%", String("Alice"))
+    let es = tr1(Lang.Es, MsgKey.TerritoryEntering, "%owner%", String("Alice"))
+
+    assert(en == "Entering Alice's claim", "English territory entering mismatch")
+    assert(pt == "Entrando no terreno de Alice", "Portuguese territory entering mismatch")
+    assert(es == "Entrando al terreno de Alice", "Spanish territory entering mismatch")
+
+    let pt_claim = tr3(
+        Lang.Pt,
+        MsgKey.ClaimSuccess,
+        "%chunk%",
+        String("(0, 0) [Overworld]"),
+        "%count%",
+        String("1"),
+        "%limit%",
+        String("9"),
+    )
+    assert(pt_claim == "Chunk (0, 0) [Overworld] reivindicado. Cota: 1/9.", "Portuguese claim success mismatch")
+}

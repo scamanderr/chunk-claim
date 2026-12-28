@@ -4,6 +4,7 @@
 import types.{ChunkPos, DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
 import store.{ClaimStore}
 import permissions.{can_interact, can_border_affect, can_explosion_break}
+import i18n.{Lang, MsgKey, tr, tr1}
 
 pub struct EventDecision {
     pub cancelled: bool
@@ -193,6 +194,7 @@ pub struct BlockEvent {
     pub block_x: i32
     pub block_z: i32
     pub now_ms: i64
+    pub lang: Lang = Lang.En
 }
 
 pub struct InteractEvent {
@@ -203,6 +205,7 @@ pub struct InteractEvent {
     pub block_z: i32
     pub target_id: String
     pub now_ms: i64
+    pub lang: Lang = Lang.En
 }
 
 fn deny_with_cooldown(
@@ -232,7 +235,7 @@ pub fn on_block_break(
         mut cooldowns,
         ev.player_uuid,
         ev.now_ms,
-        String("This chunk is protected. You cannot break blocks here."),
+        tr(ev.lang, MsgKey.DenyBreak),
     )
 }
 
@@ -251,7 +254,7 @@ pub fn on_block_place(
         mut cooldowns,
         ev.player_uuid,
         ev.now_ms,
-        String("This chunk is protected. You cannot place blocks here."),
+        tr(ev.lang, MsgKey.DenyPlace),
     )
 }
 
@@ -275,7 +278,7 @@ pub fn on_player_interact(
         mut cooldowns,
         ev.player_uuid,
         ev.now_ms,
-        String("This chunk is protected. You cannot interact here."),
+        tr(ev.lang, MsgKey.DenyInteract),
     )
 }
 
@@ -457,6 +460,7 @@ pub struct EntityDamageEvent {
     pub entity_z: i32
     pub entity_id: String
     pub now_ms: i64
+    pub lang: Lang = Lang.En
 }
 
 // Protects passive mobs, villagers, item frames, and storage minecarts inside claimed chunks
@@ -484,7 +488,7 @@ pub fn on_entity_damage(
         mut cooldowns,
         attacker_uuid,
         ev.now_ms,
-        String("This chunk is protected. You cannot harm entities here."),
+        tr(ev.lang, MsgKey.DenyEntityDamage),
     )
 }
 
@@ -495,6 +499,7 @@ pub fn territory_transition_message(
     store: ClaimStore,
     from_chunk: ChunkPos,
     to_chunk: ChunkPos,
+    lang: Lang = Lang.En,
 ) -> String? {
     if from_chunk == to_chunk {
         return none
@@ -510,12 +515,12 @@ pub fn territory_transition_message(
             }
         }
         let owner_name = store.display_name(new_owner)
-        return some("Entering {owner_name}'s claim")
+        return some(tr1(lang, MsgKey.TerritoryEntering, "%owner%", owner_name))
     }
 
     if let old_owner = prev_owner {
         let owner_name = store.display_name(old_owner)
-        return some("Leaving {owner_name}'s claim (Wilderness)")
+        return some(tr1(lang, MsgKey.TerritoryLeaving, "%owner%", owner_name))
     }
 
     return none

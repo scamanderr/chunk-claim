@@ -4,6 +4,7 @@
 import types.{ChunkPos, DIM_END, DIM_NETHER, DIM_OVERWORLD}
 import store.{ClaimStore}
 import borders.{BorderRelation, border_relation}
+import i18n.{Lang, MsgKey, template, tr4}
 
 pub const DEFAULT_MAP_RADIUS: i32 = 4
 pub const MIN_MAP_RADIUS: i32 = 1
@@ -73,11 +74,24 @@ pub fn render_chunk_map(
     center: ChunkPos,
     radius: i32,
     facing: str,
+    lang: Lang = Lang.En,
 ) -> String {
     let r = clamp_map_radius(radius)
     let dim_name = map_dimension_label(center.dimension_id)
+    let header = tr4(
+        lang,
+        MsgKey.MapHeader,
+        "%cx%",
+        "{center.chunk_x}",
+        "%cz%",
+        "{center.chunk_z}",
+        "%dim%",
+        String(dim_name),
+        "%facing%",
+        String(facing),
+    )
 
-    var out = "<gold>=== Chunk Map ({center.chunk_x}, {center.chunk_z}) [{dim_name}] (Facing: {facing}) ===</gold>\n"
+    var out = "<gold>{header}</gold>\n"
 
     // Track distinct nearby claim owners in discovery order for the legend
     var seen_owners = Set<String>()
@@ -142,12 +156,15 @@ pub fn render_chunk_map(
     out.push_str("<gray>{compass_pad}S</gray>\n")
 
     // Symbol legend
-    out.push_str("<gold>+</gold><gray> You  </gray><green>#</green><gray> Own  </gray><aqua>#</aqua><gray> Trusted  </gray><red>#</red><gray> Other  </gray><gray>- Wilderness</gray>\n")
+    out.push_str(template(lang, MsgKey.MapLegendSymbols))
+    out.push_str("\n")
 
     // Nearby owners legend
-    out.push_str("<gray>Nearby: </gray>")
+    let nearby_prefix = template(lang, MsgKey.MapNearbyPrefix)
+    out.push_str("<gray>{nearby_prefix}</gray>")
     if legend_entries.is_empty() {
-        out.push_str("<gray>none</gray>")
+        let none_label = template(lang, MsgKey.MapNearbyNone)
+        out.push_str("<gray>{none_label}</gray>")
     } else {
         var first = true
         for entry in legend_entries {
