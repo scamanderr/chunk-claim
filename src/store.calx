@@ -1,7 +1,7 @@
 // In-memory claim indices (claims_by_chunk, chunks_by_owner, trusted_by_owner)
 // and state mutations (claim, unclaim, admin_unclaim, trust, untrust).
 
-import types.{ChunkPos, Claim, DEFAULT_MAX_CHUNKS, TrustRole}
+import types.{ChunkFlags, ChunkPos, Claim, ClaimFlag, DEFAULT_MAX_CHUNKS, TrustRole}
 
 pub enum ClaimError {
     AlreadyClaimed { owner_uuid: String }
@@ -17,6 +17,11 @@ pub enum TrustError {
     CannotTrustSelf
     AlreadyTrusted
     NotTrusted
+    NotClaimed
+    NotOwner { owner_uuid: String }
+}
+
+pub enum FlagError {
     NotClaimed
     NotOwner { owner_uuid: String }
 }
@@ -268,6 +273,31 @@ impl ClaimStore {
         }
 
         _ = self.claims_by_chunk[pos].chunk_trusted.remove(target_uuid)
+    }
+
+    // Returns the ChunkFlags for a claimed chunk, or none if unclaimed
+    pub fn get_flags(self, pos: ChunkPos) -> ChunkFlags? {
+        if let claim = self.claims_by_chunk.find(pos) {
+            return some(claim.flags)
+        }
+        return none
+    }
+
+    // Toggles a per-chunk protection flag (owner or admin only)
+    pub fn set_flag(
+        mut self,
+        requester_uuid: String,
+        is_admin: bool,
+        pos: ChunkPos,
+        flag: ClaimFlag,
+        enabled: bool,
+    ) ! FlagError {
+        let chunk_owner = self.get_owner(pos) else fail FlagError.NotClaimed
+        if not is_admin and chunk_owner != requester_uuid {
+            fail FlagError.NotOwner { owner_uuid: chunk_owner }
+        }
+
+        self.claims_by_chunk[pos].flags.set(flag, enabled)
     }
 
     // Rebuilds all in-memory indices when loading persisted claims on server boot

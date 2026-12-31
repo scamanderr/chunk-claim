@@ -1,4 +1,4 @@
-import chunkclaim.types.{ActionKind, ChunkPos, DIM_NETHER, DIM_OVERWORLD, TrustRole, block_to_chunk}
+import chunkclaim.types.{ActionKind, ChunkPos, ClaimFlag, DIM_NETHER, DIM_OVERWORLD, TrustRole, block_to_chunk}
 import chunkclaim.store.{ClaimStore, ClaimError}
 import chunkclaim.events.{
     DenyCooldownTracker,
@@ -11,6 +11,9 @@ import chunkclaim.events.{
     PistonEvent,
     FluidFlowEvent,
     EntityDamageEvent,
+    PvpEvent,
+    FireSpreadEvent,
+    MobGriefEvent,
     on_block_break,
     on_block_place,
     on_player_interact,
@@ -18,6 +21,9 @@ import chunkclaim.events.{
     on_piston_move,
     on_fluid_flow,
     on_entity_damage,
+    on_pvp_damage,
+    on_fire_spread,
+    on_mob_grief,
     territory_transition_message,
 }
 
@@ -483,4 +489,140 @@ fn test_granular_roles_enforce_interact_vs_container_vs_build_events() ! ClaimEr
         now_ms: 1400,
     })
     assert(damage_container.cancelled, "container role must block harming passive mobs")
+}
+
+@test
+fn test_per_chunk_protection_flags_enforcement() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    var cooldowns = DenyCooldownTracker.new(0)
+    let registry = InteractableRegistry.default()
+    let alice = String("uuid-alice")
+    let stranger = String("uuid-stranger")
+    let pos = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+
+    try store.claim(alice, pos, 1000)
+
+    // PvP: blocked by default in claim, allowed when pvp=on
+    let pvp_blocked = on_pvp_damage(store, mut cooldowns, PvpEvent {
+        attacker_uuid: stranger.copy(),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        attacker_x: 2,
+        attacker_z: 2,
+        victim_x: 4,
+        victim_z: 4,
+        now_ms: 1000,
+    })
+    assert(pvp_blocked.cancelled, "pvp must be blocked by default inside claim")
+
+    match store.set_flag(alice, false, pos, ClaimFlag.Pvp, true) {
+        ok => {},
+        err(_) => panic("setting pvp flag should succeed"),
+    }
+    let pvp_allowed = on_pvp_damage(store, mut cooldowns, PvpEvent {
+        attacker_uuid: stranger.copy(),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        attacker_x: 2,
+        attacker_z: 2,
+        victim_x: 4,
+        victim_z: 4,
+        now_ms: 1100,
+    })
+    assert(not pvp_allowed.cancelled, "pvp must be allowed when pvp flag is on")
+
+    // Fire spread: blocked by default, allowed when fire_spread=on
+    let fire_blocked = on_fire_spread(store, FireSpreadEvent {
+        dimension_id: DIM_OVERWORLD,
+        target_x: 5,
+        target_z: 5,
+    })
+    assert(fire_blocked.cancelled, "fire spread must be blocked by default")
+
+    match store.set_flag(alice, false, pos, ClaimFlag.FireSpread, true) {
+        ok => {},
+        err(_) => panic("setting fire_spread flag should succeed"),
+    }
+    let fire_allowed = on_fire_spread(store, FireSpreadEvent {
+        dimension_id: DIM_OVERWORLD,
+        target_x: 5,
+        target_z: 5,
+    })
+    assert(not fire_allowed.cancelled, "fire spread must be allowed when flag is on")
+
+    // Explosions vs Mob Griefing:
+    // Enabling explosions=on allows TNT, but mob explosions still require mob_griefing=on
+    match store.set_flag(alice, false, pos, ClaimFlag.Explosions, true) {
+        ok => {},
+        err(_) => panic("setting explosions flag should succeed"),
+    }
+    let tnt_allowed = filter_explosion_blocks(store, ExplosionEvent {
+        dimension_id: DIM_OVERWORLD,
+        affected_blocks: [BlockCoord { x: 4, y: 64, z: 4 }],
+        is_mob_explosion: false,
+    })
+    assert(tnt_allowed.len() == 1, "TNT explosion must be allowed when explosions=on")
+
+    let creeper_blocked = filter_explosion_blocks(store, ExplosionEvent {
+        dimension_id: DIM_OVERWORLD,
+        affected_blocks: [BlockCoord { x: 4, y: 64, z: 4 }],
+        is_mob_explosion: true,
+    })
+    assert(creeper_blocked.len() == 0, "creeper explosion must still be blocked when mob_griefing=off")
+
+    let mob_grief_blocked = on_mob_grief(store, MobGriefEvent {
+        dimension_id: DIM_OVERWORLD,
+        target_x: 4,
+        target_z: 4,
+    })
+    assert(mob_grief_blocked.cancelled, "mob grief must be blocked when mob_griefing=off")
+
+    match store.set_flag(alice, false, pos, ClaimFlag.MobGriefing, true) {
+        ok => {},
+        err(_) => panic("setting mob_griefing flag should succeed"),
+    }
+    let creeper_allowed = filter_explosion_blocks(store, ExplosionEvent {
+        dimension_id: DIM_OVERWORLD,
+        affected_blocks: [BlockCoord { x: 4, y: 64, z: 4 }],
+        is_mob_explosion: true,
+    })
+    assert(creeper_allowed.len() == 1, "creeper explosion must be allowed when explosions=on and mob_griefing=on")
+
+    // public_interact: allows strangers to use doors/buttons, but still blocks chests and breaking blocks
+    let door_before = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: stranger.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:oak_button"),
+        now_ms: 1200,
+    })
+    assert(door_before.cancelled, "stranger must be blocked from buttons when public_interact=off")
+
+    match store.set_flag(alice, false, pos, ClaimFlag.PublicInteract, true) {
+        ok => {},
+        err(_) => panic("setting public_interact flag should succeed"),
+    }
+    let door_after = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: stranger.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:oak_button"),
+        now_ms: 1300,
+    })
+    assert(not door_after.cancelled, "stranger must be allowed to press buttons when public_interact=on")
+
+    let chest_still_blocked = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: stranger.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 1400,
+    })
+    assert(chest_still_blocked.cancelled, "public_interact must never open chests to strangers")
 }

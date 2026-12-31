@@ -77,6 +77,7 @@ import commands.{
     CommandContext,
     handle_admin_unclaim,
     handle_claim,
+    handle_claim_flag,
     handle_claim_info,
     handle_claim_list,
     handle_claim_trust,
@@ -93,16 +94,20 @@ import events.{
     DenyCooldownTracker,
     EntityDamageEvent,
     ExplosionEvent,
+    FireSpreadEvent,
     FluidFlowEvent,
     InteractEvent,
     InteractableRegistry,
     ProtectedEntityRegistry,
+    PvpEvent,
     filter_explosion_blocks,
     on_block_break,
     on_block_place,
     on_entity_damage,
+    on_fire_spread,
     on_fluid_flow,
     on_player_interact,
+    on_pvp_damage,
     territory_transition_message,
 }
 
@@ -143,6 +148,13 @@ pub struct Config {
     pub auto_show_borders_on_claim: bool = true
     pub map_radius: i32 = 3
     pub default_language: String = "en"
+    pub allowed_flags: List<String> = [
+        "pvp",
+        "explosions",
+        "fire_spread",
+        "mob_griefing",
+        "public_interact",
+    ]
 }
 
 @permission("chunkclaim.use")
@@ -412,7 +424,7 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
     if cmd.command == "claim" {
         let admin = try is_admin(ctx, p)
         if arg_name == "sub" {
-            for opt in ["info", "list", "show", "map", "trust", "untrust"] {
+            for opt in ["info", "list", "show", "map", "trust", "untrust", "flag"] {
                 if opt.starts_with(prefix) {
                     choices.push(String(opt))
                 }
@@ -427,6 +439,23 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
             }
             if admin and sub == "admin" and String("unclaim").starts_with(prefix) {
                 choices.push(String("unclaim"))
+            } else if sub == "flag" {
+                let cfg = try Config.get(ctx)
+                var candidates = List<String>()
+                if admin {
+                    for f in ["pvp", "explosions", "fire_spread", "mob_griefing", "public_interact"] {
+                        candidates.push(String(f))
+                    }
+                } else {
+                    for f in cfg.allowed_flags {
+                        candidates.push(f.copy())
+                    }
+                }
+                for flag_opt in candidates {
+                    if flag_opt.to_lower_root().starts_with(prefix) {
+                        choices.push(flag_opt.copy())
+                    }
+                }
             } else if sub == "trust" {
                 let self_uuid = uuid_to_string(try ctx.player_uuid(p))
                 let players = try ctx.server_players()
@@ -463,6 +492,12 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
                 for role_opt in ["access", "container", "build"] {
                     if role_opt.starts_with(prefix) {
                         choices.push(String(role_opt))
+                    }
+                }
+            } else if sub == "flag" {
+                for state_opt in ["on", "off"] {
+                    if state_opt.starts_with(prefix) {
+                        choices.push(String(state_opt))
                     }
                 }
             }
@@ -683,6 +718,11 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
                 fail Text.plain(tr1(cctx.lang, MsgKey.ChunkUntrustNotTrusted, "%player%", target_name))
             }
             handle_claim_untrust(mut store, cctx, target_uuid, resolved_name)
+        } else if sub == "flag" {
+            let cfg = try Config.get(ctx)
+            let flag_name = (try arg_text(cmd, "action")) ?? String()
+            let state_name = (try arg_text(cmd, "value")) ?? String()
+            handle_claim_flag(mut store, cctx, flag_name, state_name, cfg.allowed_flags)
         } else if sub == "admin" {
             let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
             if action == "unclaim" {
@@ -1006,12 +1046,22 @@ pub fn on_player_use_item_ev(ctx: RegionCtx, e: Event) ! AbiError {
     }
 }
 
+fn is_mob_explosion_source(ctx: RegionCtx, e: Event) -> bool {
+    let raw = e.get<u64>("source") ?? e.get<u64>("entity")
+    let entity_raw = raw else return false
+    let ok(snap) = ctx.entity_snapshot(Entity { raw: entity_raw }) else return false
+    let ok(entity_id) = ctx.id_name(RegistryEntry { raw: snap.kind }) else return false
+    let id = entity_id.trim_prefix("minecraft:")
+    return id == "creeper" or id == "ghast" or id == "fireball" or id == "wither" or id == "wither_skull" or id == "ender_dragon"
+}
+
 @on("explosion", priority: Priority.Early)
 pub fn on_explosion_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let world_raw = e.get<u64>("world") else return
     let blocks = e.get<List<BlockPos>>("blocks") else return
     let dim = try world_dimension_id(ctx, World { raw: world_raw })
     let store = try load_claim_store(ctx)
+    let mob_explosion = is_mob_explosion_source(ctx, e)
 
     var coords = List<BlockCoord>()
     for b in blocks {
@@ -1021,6 +1071,7 @@ pub fn on_explosion_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let allowed = filter_explosion_blocks(store, ExplosionEvent {
         dimension_id: dim,
         affected_blocks: coords,
+        is_mob_explosion: mob_explosion,
     })
 
     if allowed.len() != blocks.len() {
@@ -1059,12 +1110,26 @@ pub fn on_block_physics_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let state = e.get<u32>("state") else return
 
     let block_id = block_id_from_state(try ctx.block_state_name(state))
-    if not (block_id.contains("water") or block_id.contains("lava")) {
+    let is_fluid = block_id.contains("water") or block_id.contains("lava")
+    let is_fire = block_id == "minecraft:fire" or block_id == "minecraft:soul_fire" or block_id == "fire" or block_id == "soul_fire"
+    if not is_fluid and not is_fire {
         return
     }
 
     let dim = try world_dimension_id(ctx, World { raw: world_raw })
     let store = try load_claim_store(ctx)
+
+    if is_fire {
+        let fire_decision = on_fire_spread(store, FireSpreadEvent {
+            dimension_id: dim,
+            target_x: pos.x,
+            target_z: pos.z,
+        })
+        if fire_decision.cancelled {
+            try Event.cancel(ctx, true)
+        }
+        return
+    }
 
     let decision = on_fluid_flow(store, FluidFlowEvent {
         dimension_id: dim,
@@ -1090,8 +1155,32 @@ pub fn on_player_attack_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let dim = try world_dimension_id(ctx, world)
 
     let store = try load_claim_store(ctx)
-    let registry = ProtectedEntityRegistry.default()
     var dummy_cd = DenyCooldownTracker.new(0)
+
+    // Enforce per-chunk PvP flag when attacking another player
+    if entity_id.trim_prefix("minecraft:") == "player" {
+        let attacker_loc = try ctx.player_location(p)
+        let pvp_decision = on_pvp_damage(store, mut dummy_cd, PvpEvent {
+            attacker_uuid: uuid_to_string(try ctx.player_uuid(p)),
+            attacker_is_admin: try is_admin(ctx, p),
+            dimension_id: dim,
+            attacker_x: floor_coord(attacker_loc.x),
+            attacker_z: floor_coord(attacker_loc.z),
+            victim_x: floor_coord(snap.x),
+            victim_z: floor_coord(snap.z),
+            now_ms: try ctx.server_now_millis(),
+            lang: player_lang(ctx, p),
+        })
+        if pvp_decision.cancelled {
+            try Event.cancel(ctx, true)
+            if let msg = pvp_decision.action_bar_message {
+                try notify_denied(ctx, p, msg)
+            }
+        }
+        return
+    }
+
+    let registry = ProtectedEntityRegistry.default()
 
     let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
         attacker_uuid: some(uuid_to_string(try ctx.player_uuid(p))),

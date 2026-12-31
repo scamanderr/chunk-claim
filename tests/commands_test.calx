@@ -11,6 +11,7 @@ import chunkclaim.commands.{
     handle_untrust,
     handle_claim_trust,
     handle_claim_untrust,
+    handle_claim_flag,
     handle_claim_info,
     handle_claim_list,
 }
@@ -234,4 +235,43 @@ fn test_granular_trust_roles_and_chunk_overrides_commands() {
     // Non-owner cannot run /claim trust
     let non_owner = handle_claim_trust(mut store, bob_a, String("uuid-charlie"), String("Charlie"), TrustRole.Access)
     assert(not non_owner.ok and not non_owner.mutated, "non-owner must not set chunk trust")
+}
+
+@test
+fn test_claim_flag_command_and_allowlist() {
+    var store = ClaimStore.with_default_limit()
+    let alice = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 0, 0)
+    let bob = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 0, 0)
+    let admin = make_ctx("uuid-admin", "Admin", true, DIM_OVERWORLD, 0, 0)
+    let limited_allowlist: List<String> = [String("pvp"), String("public_interact")]
+
+    _ = handle_claim(mut store, alice)
+
+    // Listing flags with no args shows defaults
+    let list_res = handle_claim_flag(mut store, alice, String(""), String(""), limited_allowlist)
+    assert(list_res.ok and not list_res.mutated, "listing flags should succeed without mutating")
+    assert(list_res.message.contains("pvp=off") and list_res.message.contains("public_interact=off"), "default flags must be off")
+
+    // Owner toggles allowed flag on
+    let set_pvp = handle_claim_flag(mut store, alice, String("pvp"), String("on"), limited_allowlist)
+    assert(set_pvp.ok and set_pvp.mutated, "owner should toggle allowed flag")
+    assert(set_pvp.message.contains("pvp") and set_pvp.message.contains("on"), "response should confirm pvp on")
+
+    // Owner cannot toggle flag omitted from server allowlist
+    let disallowed = handle_claim_flag(mut store, alice, String("explosions"), String("on"), limited_allowlist)
+    assert(not disallowed.ok and not disallowed.mutated, "disallowed flag must be rejected for non-admins")
+
+    // Admin can toggle any valid flag regardless of allowlist
+    let admin_toggle = handle_claim_flag(mut store, admin, String("explosions"), String("on"), limited_allowlist)
+    assert(admin_toggle.ok and admin_toggle.mutated, "admin should be able to toggle any valid flag")
+
+    // Non-owner cannot toggle flags on another player's claim
+    let non_owner = handle_claim_flag(mut store, bob, String("pvp"), String("off"), limited_allowlist)
+    assert(not non_owner.ok and not non_owner.mutated, "non-owner must be denied flag changes")
+
+    // Invalid flag name and invalid toggle value fail cleanly
+    let bad_flag = handle_claim_flag(mut store, alice, String("fly"), String("on"), limited_allowlist)
+    assert(not bad_flag.ok, "unknown flag must fail")
+    let bad_val = handle_claim_flag(mut store, alice, String("pvp"), String("maybe"), limited_allowlist)
+    assert(not bad_val.ok, "invalid toggle value must fail")
 }

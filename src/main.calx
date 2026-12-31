@@ -20,6 +20,7 @@ import commands.{
     handle_untrust,
     handle_claim_trust,
     handle_claim_untrust,
+    handle_claim_flag,
     handle_claim_info,
     handle_claim_list,
 }
@@ -35,6 +36,9 @@ import events.{
     PistonEvent,
     FluidFlowEvent,
     EntityDamageEvent,
+    PvpEvent,
+    FireSpreadEvent,
+    MobGriefEvent,
     on_block_break,
     on_block_place,
     on_player_interact,
@@ -42,6 +46,9 @@ import events.{
     on_piston_move,
     on_fluid_flow,
     on_entity_damage,
+    on_pvp_damage,
+    on_fire_spread,
+    on_mob_grief,
 }
 
 // Root plugin instance holding all runtime state and lookup registries
@@ -147,6 +154,17 @@ impl ChunkClaimPlugin {
         return try self.persist_if_mutated(res)
     }
 
+    pub fn cmd_claim_flag(
+        mut self,
+        ctx: CommandContext,
+        flag_name: String,
+        state_name: String,
+        allowed_flags: List<String>,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_claim_flag(mut self.store, ctx, flag_name, state_name, allowed_flags)
+        return try self.persist_if_mutated(res)
+    }
+
     pub fn cmd_untrust(
         mut self,
         ctx: CommandContext,
@@ -193,6 +211,18 @@ impl ChunkClaimPlugin {
 
     pub fn handle_entity_damage(mut self, ev: EntityDamageEvent) -> EventDecision {
         return on_entity_damage(self.store, mut self.cooldowns, self.protected_entities, ev)
+    }
+
+    pub fn handle_pvp_damage(mut self, ev: PvpEvent) -> EventDecision {
+        return on_pvp_damage(self.store, mut self.cooldowns, ev)
+    }
+
+    pub fn handle_fire_spread(self, ev: FireSpreadEvent) -> EventDecision {
+        return on_fire_spread(self.store, ev)
+    }
+
+    pub fn handle_mob_grief(self, ev: MobGriefEvent) -> EventDecision {
+        return on_mob_grief(self.store, ev)
     }
 
     pub fn handle_player_disconnect(mut self, player_uuid: String) {

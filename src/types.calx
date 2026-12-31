@@ -100,11 +100,108 @@ impl TrustRole {
     }
 }
 
+// Per-chunk protection flags toggleable via /claim flag <flag> <on|off>
+pub enum ClaimFlag {
+    Pvp
+    Explosions
+    FireSpread
+    MobGriefing
+    PublicInteract
+}
+
+impl ClaimFlag {
+    pub fn parse(text: String) -> ClaimFlag? {
+        let normalized = text.to_lower_root().trim()
+        if normalized == "pvp" {
+            return some(ClaimFlag.Pvp)
+        }
+        if normalized == "explosions" {
+            return some(ClaimFlag.Explosions)
+        }
+        if normalized == "fire_spread" {
+            return some(ClaimFlag.FireSpread)
+        }
+        if normalized == "mob_griefing" {
+            return some(ClaimFlag.MobGriefing)
+        }
+        if normalized == "public_interact" {
+            return some(ClaimFlag.PublicInteract)
+        }
+        return none
+    }
+
+    pub fn as_str(self) -> str {
+        return match self {
+            ClaimFlag.Pvp => "pvp",
+            ClaimFlag.Explosions => "explosions",
+            ClaimFlag.FireSpread => "fire_spread",
+            ClaimFlag.MobGriefing => "mob_griefing",
+            ClaimFlag.PublicInteract => "public_interact",
+        }
+    }
+
+    pub fn all() -> List<ClaimFlag> {
+        return [
+            ClaimFlag.Pvp,
+            ClaimFlag.Explosions,
+            ClaimFlag.FireSpread,
+            ClaimFlag.MobGriefing,
+            ClaimFlag.PublicInteract,
+        ]
+    }
+}
+
+// Per-chunk boolean rule overrides (all safe-by-default: false)
+pub struct ChunkFlags {
+    pub pvp: bool = false
+    pub explosions: bool = false
+    pub fire_spread: bool = false
+    pub mob_griefing: bool = false
+    pub public_interact: bool = false
+}
+
+impl ChunkFlags {
+    pub fn defaults() -> ChunkFlags {
+        return ChunkFlags {
+            pvp: false,
+            explosions: false,
+            fire_spread: false,
+            mob_griefing: false,
+            public_interact: false,
+        }
+    }
+
+    pub fn get(self, flag: ClaimFlag) -> bool {
+        return match flag {
+            ClaimFlag.Pvp => self.pvp,
+            ClaimFlag.Explosions => self.explosions,
+            ClaimFlag.FireSpread => self.fire_spread,
+            ClaimFlag.MobGriefing => self.mob_griefing,
+            ClaimFlag.PublicInteract => self.public_interact,
+        }
+    }
+
+    pub fn set(mut self, flag: ClaimFlag, enabled: bool) {
+        match flag {
+            ClaimFlag.Pvp => { self.pvp = enabled },
+            ClaimFlag.Explosions => { self.explosions = enabled },
+            ClaimFlag.FireSpread => { self.fire_spread = enabled },
+            ClaimFlag.MobGriefing => { self.mob_griefing = enabled },
+            ClaimFlag.PublicInteract => { self.public_interact = enabled },
+        }
+    }
+
+    pub fn is_default(self) -> bool {
+        return not (self.pvp or self.explosions or self.fire_spread or self.mob_griefing or self.public_interact)
+    }
+}
+
 // Protection metadata for a claimed chunk
 pub struct Claim {
     pub owner_uuid: String
     pub trusted: Map<String, TrustRole>
     pub chunk_trusted: Map<String, TrustRole>
+    pub flags: ChunkFlags
     pub created_at: i64
 }
 
@@ -114,6 +211,7 @@ impl Claim {
             owner_uuid: owner_uuid,
             trusted: Map<String, TrustRole>(),
             chunk_trusted: Map<String, TrustRole>(),
+            flags: ChunkFlags.defaults(),
             created_at: created_at,
         }
     }
@@ -131,6 +229,7 @@ impl Claim {
             owner_uuid: self.owner_uuid.copy(),
             trusted: trusted_copy,
             chunk_trusted: chunk_trusted_copy,
+            flags: self.flags,
             created_at: self.created_at,
         }
     }

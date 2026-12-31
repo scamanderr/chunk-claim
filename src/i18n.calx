@@ -47,6 +47,12 @@ pub enum MsgKey {
     ClaimListHeader
     ClaimUsage
     ClaimAdminUsage
+    ClaimFlagSet
+    ClaimFlagList
+    ClaimFlagInvalid
+    ClaimFlagValueInvalid
+    ClaimFlagDisallowed
+    ClaimFlagUsage
     BorderCooldown
     BorderShowing
     BorderLabelOwn
@@ -59,6 +65,7 @@ pub enum MsgKey {
     DenyItemUse
     DenyEntityInteract
     DenyEntityDamage
+    DenyPvp
     TerritoryEntering
     TerritoryLeaving
     MapHeader
@@ -140,8 +147,14 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.ClaimInfoNone => "none",
         MsgKey.ClaimListEmpty => "You have no claimed chunks (0/%limit%).",
         MsgKey.ClaimListHeader => "Your claimed chunks (%count%/%limit%):",
-        MsgKey.ClaimUsage => "Usage: /claim [info|list|show|map|trust|untrust|admin unclaim]",
+        MsgKey.ClaimUsage => "Usage: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
         MsgKey.ClaimAdminUsage => "Usage: /claim admin unclaim",
+        MsgKey.ClaimFlagSet => "Set flag '%flag%' to %state% for chunk %chunk%.",
+        MsgKey.ClaimFlagList => "Flags for chunk %chunk%: %flags%",
+        MsgKey.ClaimFlagInvalid => "Unknown flag '%flag%'. Valid flags: pvp, explosions, fire_spread, mob_griefing, public_interact.",
+        MsgKey.ClaimFlagValueInvalid => "Invalid flag state '%value%'. Use: on or off.",
+        MsgKey.ClaimFlagDisallowed => "Server configuration does not allow toggling flag '%flag%'.",
+        MsgKey.ClaimFlagUsage => "Usage: /claim flag <pvp|explosions|fire_spread|mob_griefing|public_interact> <on|off>",
         MsgKey.BorderCooldown => "Please wait a moment before showing chunk borders again.",
         MsgKey.BorderShowing => "Showing borders for chunk (%cx%, %cz%) (%label%) for 5 seconds.",
         MsgKey.BorderLabelOwn => "your claim",
@@ -154,6 +167,7 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.DenyItemUse => "This chunk is protected. You cannot use that item here.",
         MsgKey.DenyEntityInteract => "This chunk is protected. You cannot interact with entities here.",
         MsgKey.DenyEntityDamage => "This chunk is protected. You cannot harm entities here.",
+        MsgKey.DenyPvp => "PvP is disabled in this claimed chunk.",
         MsgKey.TerritoryEntering => "Entering %owner%'s claim",
         MsgKey.TerritoryLeaving => "Leaving %owner%'s claim (Wilderness)",
         MsgKey.MapHeader => "=== Chunk Map (%cx%, %cz%) [%dim%] (Facing: %facing%) ===",
@@ -201,8 +215,14 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.ClaimInfoNone => "nenhum",
         MsgKey.ClaimListEmpty => "Você não possui chunks reivindicados (0/%limit%).",
         MsgKey.ClaimListHeader => "Seus chunks reivindicados (%count%/%limit%):",
-        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|admin unclaim]",
+        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
         MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.ClaimFlagSet => "Flag '%flag%' definida como %state% para o chunk %chunk%.",
+        MsgKey.ClaimFlagList => "Flags do chunk %chunk%: %flags%",
+        MsgKey.ClaimFlagInvalid => "Flag desconhecida '%flag%'. Flags válidas: pvp, explosions, fire_spread, mob_griefing, public_interact.",
+        MsgKey.ClaimFlagValueInvalid => "Valor de flag inválido '%value%'. Use: on ou off.",
+        MsgKey.ClaimFlagDisallowed => "A configuração do servidor não permite alterar a flag '%flag%'.",
+        MsgKey.ClaimFlagUsage => "Uso: /claim flag <pvp|explosions|fire_spread|mob_griefing|public_interact> <on|off>",
         MsgKey.BorderCooldown => "Aguarde um momento antes de exibir as bordas do chunk novamente.",
         MsgKey.BorderShowing => "Exibindo bordas do chunk (%cx%, %cz%) (%label%) por 5 segundos.",
         MsgKey.BorderLabelOwn => "seu terreno",
@@ -215,6 +235,7 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.DenyItemUse => "Este chunk está protegido. Você não pode usar este item aqui.",
         MsgKey.DenyEntityInteract => "Este chunk está protegido. Você não pode interagir com entidades aqui.",
         MsgKey.DenyEntityDamage => "Este chunk está protegido. Você não pode ferir entidades aqui.",
+        MsgKey.DenyPvp => "PvP está desativado neste chunk protegido.",
         MsgKey.TerritoryEntering => "Entrando no terreno de %owner%",
         MsgKey.TerritoryLeaving => "Saindo do terreno de %owner% (Área livre)",
         MsgKey.MapHeader => "=== Mapa de Chunks (%cx%, %cz%) [%dim%] (Direção: %facing%) ===",
@@ -262,8 +283,14 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.ClaimInfoNone => "ninguno",
         MsgKey.ClaimListEmpty => "No tienes chunks reclamados (0/%limit%).",
         MsgKey.ClaimListHeader => "Tus chunks reclamados (%count%/%limit%):",
-        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|admin unclaim]",
+        MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
         MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.ClaimFlagSet => "Bandera '%flag%' establecida en %state% para el chunk %chunk%.",
+        MsgKey.ClaimFlagList => "Banderas del chunk %chunk%: %flags%",
+        MsgKey.ClaimFlagInvalid => "Bandera desconocida '%flag%'. Banderas válidas: pvp, explosions, fire_spread, mob_griefing, public_interact.",
+        MsgKey.ClaimFlagValueInvalid => "Valor de bandera inválido '%value%'. Usa: on u off.",
+        MsgKey.ClaimFlagDisallowed => "La configuración del servidor no permite cambiar la bandera '%flag%'.",
+        MsgKey.ClaimFlagUsage => "Uso: /claim flag <pvp|explosions|fire_spread|mob_griefing|public_interact> <on|off>",
         MsgKey.BorderCooldown => "Espera un momento antes de mostrar los bordes del chunk nuevamente.",
         MsgKey.BorderShowing => "Mostrando bordes del chunk (%cx%, %cz%) (%label%) durante 5 segundos.",
         MsgKey.BorderLabelOwn => "tu terreno",
@@ -276,6 +303,7 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.DenyItemUse => "Este chunk está protegido. No puedes usar ese objeto aquí.",
         MsgKey.DenyEntityInteract => "Este chunk está protegido. No puedes interactuar con entidades aquí.",
         MsgKey.DenyEntityDamage => "Este chunk está protegido. No puedes dañar entidades aquí.",
+        MsgKey.DenyPvp => "El PvP está desactivado en este chunk protegido.",
         MsgKey.TerritoryEntering => "Entrando al terreno de %owner%",
         MsgKey.TerritoryLeaving => "Saliendo del terreno de %owner% (Tierra libre)",
         MsgKey.MapHeader => "=== Mapa de Chunks (%cx%, %cz%) [%dim%] (Dirección: %facing%) ===",
@@ -380,6 +408,12 @@ pub fn all_msg_keys() -> List<MsgKey> {
         MsgKey.ClaimListHeader,
         MsgKey.ClaimUsage,
         MsgKey.ClaimAdminUsage,
+        MsgKey.ClaimFlagSet,
+        MsgKey.ClaimFlagList,
+        MsgKey.ClaimFlagInvalid,
+        MsgKey.ClaimFlagValueInvalid,
+        MsgKey.ClaimFlagDisallowed,
+        MsgKey.ClaimFlagUsage,
         MsgKey.BorderCooldown,
         MsgKey.BorderShowing,
         MsgKey.BorderLabelOwn,
@@ -392,6 +426,7 @@ pub fn all_msg_keys() -> List<MsgKey> {
         MsgKey.DenyItemUse,
         MsgKey.DenyEntityInteract,
         MsgKey.DenyEntityDamage,
+        MsgKey.DenyPvp,
         MsgKey.TerritoryEntering,
         MsgKey.TerritoryLeaving,
         MsgKey.MapHeader,
@@ -426,6 +461,11 @@ pub fn required_placeholders(key: MsgKey) -> List<str> {
         MsgKey.ClaimInfoOutsider => ["%chunk%", "%owner%"],
         MsgKey.ClaimListEmpty => ["%limit%"],
         MsgKey.ClaimListHeader => ["%count%", "%limit%"],
+        MsgKey.ClaimFlagSet => ["%flag%", "%state%", "%chunk%"],
+        MsgKey.ClaimFlagList => ["%chunk%", "%flags%"],
+        MsgKey.ClaimFlagInvalid => ["%flag%"],
+        MsgKey.ClaimFlagValueInvalid => ["%value%"],
+        MsgKey.ClaimFlagDisallowed => ["%flag%"],
         MsgKey.BorderShowing => ["%cx%", "%cz%", "%label%"],
         MsgKey.TerritoryEntering => ["%owner%"],
         MsgKey.TerritoryLeaving => ["%owner%"],

@@ -3,7 +3,14 @@
 
 import types.{ActionKind, ChunkPos, DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
 import store.{ClaimStore}
-import permissions.{can_perform, can_border_affect, can_explosion_break}
+import permissions.{
+    can_perform,
+    can_border_affect,
+    can_explosion_break,
+    can_pvp,
+    can_fire_spread,
+    can_mob_grief,
+}
 import i18n.{Lang, MsgKey, tr, tr1}
 
 pub struct EventDecision {
@@ -321,18 +328,86 @@ pub struct BlockCoord {
 pub struct ExplosionEvent {
     pub dimension_id: i32
     pub affected_blocks: List<BlockCoord>
+    pub is_mob_explosion: bool = false
 }
 
-// Filters an explosion's affected blocks, keeping only blocks in unclaimed chunks
+// Filters an explosion's affected blocks, keeping blocks in unclaimed chunks
+// or claimed chunks whose flags allow this explosion type
 pub fn filter_explosion_blocks(store: ClaimStore, ev: ExplosionEvent) -> List<BlockCoord> {
     var allowed = List<BlockCoord>()
     for block in ev.affected_blocks {
         let pos = block_to_chunk(ev.dimension_id, block.x, block.z)
-        if can_explosion_break(store, pos) {
+        if can_explosion_break(store, pos, ev.is_mob_explosion) {
             allowed.push(block)
         }
     }
     return allowed
+}
+
+pub struct PvpEvent {
+    pub attacker_uuid: String
+    pub attacker_is_admin: bool
+    pub dimension_id: i32
+    pub attacker_x: i32
+    pub attacker_z: i32
+    pub victim_x: i32
+    pub victim_z: i32
+    pub now_ms: i64
+    pub lang: Lang = Lang.En
+}
+
+// Blocks player-vs-player damage when either participant stands in a claim with pvp=false
+pub fn on_pvp_damage(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    ev: PvpEvent,
+) -> EventDecision {
+    if ev.attacker_is_admin {
+        return EventDecision.allow()
+    }
+
+    let victim_pos = block_to_chunk(ev.dimension_id, ev.victim_x, ev.victim_z)
+    let attacker_pos = block_to_chunk(ev.dimension_id, ev.attacker_x, ev.attacker_z)
+    if can_pvp(store, victim_pos) and can_pvp(store, attacker_pos) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        ev.attacker_uuid,
+        ev.now_ms,
+        tr(ev.lang, MsgKey.DenyPvp),
+    )
+}
+
+pub struct FireSpreadEvent {
+    pub dimension_id: i32
+    pub target_x: i32
+    pub target_z: i32
+}
+
+// Cancels fire spreading inside or into a claimed chunk with fire_spread=false
+pub fn on_fire_spread(store: ClaimStore, ev: FireSpreadEvent) -> EventDecision {
+    let target_chunk = block_to_chunk(ev.dimension_id, ev.target_x, ev.target_z)
+    if not can_fire_spread(store, target_chunk) {
+        return EventDecision.cancel_silent()
+    }
+    return EventDecision.allow()
+}
+
+pub struct MobGriefEvent {
+    pub dimension_id: i32
+    pub target_x: i32
+    pub target_z: i32
+}
+
+// Cancels mob griefing actions inside a claimed chunk with mob_griefing=false
+pub fn on_mob_grief(store: ClaimStore, ev: MobGriefEvent) -> EventDecision {
+    let target_chunk = block_to_chunk(ev.dimension_id, ev.target_x, ev.target_z)
+    if not can_mob_grief(store, target_chunk) {
+        return EventDecision.cancel_silent()
+    }
+    return EventDecision.allow()
 }
 
 pub struct PistonEvent {

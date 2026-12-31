@@ -2,7 +2,9 @@
 // All state mutations are delegated strictly through store.calx
 
 import types.{
+    ChunkFlags,
     ChunkPos,
+    ClaimFlag,
     DIM_OVERWORLD,
     DIM_NETHER,
     DIM_END,
@@ -10,7 +12,7 @@ import types.{
     UNCLAIM_ALL_CONFIRM_WINDOW_MS,
     block_to_chunk,
 }
-import store.{ClaimStore, ClaimError, UnclaimError, TrustError}
+import store.{ClaimStore, ClaimError, FlagError, UnclaimError, TrustError}
 import i18n.{Lang, MsgKey, tr, tr1, tr2, tr3}
 
 pub struct CommandContext {
@@ -390,6 +392,115 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
         tr2(ctx.lang, MsgKey.ClaimInfoOutsider, "%chunk%", label, "%owner%", owner_display),
         false,
     )
+}
+
+// Parses an on/off flag toggle string
+pub fn parse_flag_toggle(text: String) -> bool? {
+    let normalized = text.to_lower_root().trim()
+    if normalized == "on" or normalized == "true" or normalized == "allow" {
+        return some(true)
+    }
+    if normalized == "off" or normalized == "false" or normalized == "deny" {
+        return some(false)
+    }
+    return none
+}
+
+// Checks whether a flag is present in the server's configurable allowed_flags list
+pub fn is_flag_allowed(allowed_flags: List<String>, flag: ClaimFlag) -> bool {
+    let target = flag.as_str()
+    for entry in allowed_flags {
+        if entry.to_lower_root().trim() == target {
+            return true
+        }
+    }
+    return false
+}
+
+fn format_flags_summary(flags: ChunkFlags) -> String {
+    var out = String("")
+    var first = true
+    for flag in ClaimFlag.all() {
+        if not first {
+            out.push_str(", ")
+        }
+        let name = flag.as_str()
+        let state = if flags.get(flag) { "on" } else { "off" }
+        out.push_str("{name}={state}")
+        first = false
+    }
+    return out
+}
+
+// /claim flag [flag] [on|off] — lists or toggles per-chunk protection flags
+pub fn handle_claim_flag(
+    store: mut ClaimStore,
+    ctx: CommandContext,
+    flag_name: String,
+    state_name: String,
+    allowed_flags: List<String>,
+) -> CommandResponse {
+    let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
+    let label = format_chunk(pos)
+
+    // With no arguments, display all current flags for this chunk
+    if flag_name.trim().is_empty() {
+        let flags = store.get_flags(pos) else {
+            return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
+        }
+        let summary = format_flags_summary(flags)
+        return CommandResponse.success(
+            tr2(ctx.lang, MsgKey.ClaimFlagList, "%chunk%", label, "%flags%", summary),
+            false,
+        )
+    }
+
+    let flag = ClaimFlag.parse(flag_name) else {
+        return CommandResponse.error(tr1(ctx.lang, MsgKey.ClaimFlagInvalid, "%flag%", flag_name.copy()))
+    }
+
+    if not ctx.is_admin and not is_flag_allowed(allowed_flags, flag) {
+        return CommandResponse.error(
+            tr1(ctx.lang, MsgKey.ClaimFlagDisallowed, "%flag%", String(flag.as_str())),
+        )
+    }
+
+    if state_name.trim().is_empty() {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.ClaimFlagUsage))
+    }
+
+    let enabled = parse_flag_toggle(state_name) else {
+        return CommandResponse.error(
+            tr1(ctx.lang, MsgKey.ClaimFlagValueInvalid, "%value%", state_name.copy()),
+        )
+    }
+
+    match store.set_flag(ctx.sender_uuid, ctx.is_admin, pos, flag, enabled) {
+        ok => {
+            let state_str = String(if enabled { "on" } else { "off" })
+            return CommandResponse.success(
+                tr3(
+                    ctx.lang,
+                    MsgKey.ClaimFlagSet,
+                    "%flag%",
+                    String(flag.as_str()),
+                    "%state%",
+                    state_str,
+                    "%chunk%",
+                    label,
+                ),
+                true,
+            )
+        },
+        err(e) => match e {
+            FlagError.NotClaimed => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
+            },
+            FlagError.NotOwner { owner_uuid: _ } => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotOwner))
+            },
+        },
+    }
 }
 
 // /claim list — lists the sender's claimed chunks and remaining quota

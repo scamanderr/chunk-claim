@@ -18,10 +18,20 @@ pub fn can_perform(
             return true
         }
         if let chunk_role = existing.chunk_trusted.find(player_uuid) {
-            return chunk_role.allows(action)
+            if chunk_role.allows(action) {
+                return true
+            }
+        } else if let global_role = existing.trusted.find(player_uuid) {
+            if global_role.allows(action) {
+                return true
+            }
         }
-        if let global_role = existing.trusted.find(player_uuid) {
-            return global_role.allows(action)
+        // public_interact flag permits visitors to use basic interactables (doors, buttons, levers, etc.)
+        if existing.flags.public_interact {
+            return match action {
+                ActionKind.Interact => true,
+                _ => false,
+            }
         }
         return false
     }
@@ -52,7 +62,38 @@ pub fn can_border_affect(store: ClaimStore, source_pos: ChunkPos, target_pos: Ch
     return true
 }
 
-// Returns true if explosions are allowed to destroy blocks in this chunk
-pub fn can_explosion_break(store: ClaimStore, pos: ChunkPos) -> bool {
-    return not store.claims_by_chunk.contains(pos)
+// Returns true if explosions are allowed to destroy blocks in this chunk.
+// Mob explosions (e.g. Creepers, Ghasts) additionally require the mob_griefing flag.
+pub fn can_explosion_break(store: ClaimStore, pos: ChunkPos, is_mob_explosion: bool = false) -> bool {
+    if let existing = store.claims_by_chunk.find(pos) {
+        if is_mob_explosion and not existing.flags.mob_griefing {
+            return false
+        }
+        return existing.flags.explosions
+    }
+    return true
+}
+
+// Returns true if player-vs-player combat is allowed in this chunk
+pub fn can_pvp(store: ClaimStore, pos: ChunkPos) -> bool {
+    if let existing = store.claims_by_chunk.find(pos) {
+        return existing.flags.pvp
+    }
+    return true
+}
+
+// Returns true if fire is allowed to spread inside or into this chunk
+pub fn can_fire_spread(store: ClaimStore, pos: ChunkPos) -> bool {
+    if let existing = store.claims_by_chunk.find(pos) {
+        return existing.flags.fire_spread
+    }
+    return true
+}
+
+// Returns true if mob griefing (endermen, creepers, ghasts, ravagers) is allowed in this chunk
+pub fn can_mob_grief(store: ClaimStore, pos: ChunkPos) -> bool {
+    if let existing = store.claims_by_chunk.find(pos) {
+        return existing.flags.mob_griefing
+    }
+    return true
 }

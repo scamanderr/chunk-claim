@@ -1,4 +1,4 @@
-import types.{ChunkPos, Claim, TrustRole}
+import types.{ChunkFlags, ChunkPos, Claim, TrustRole}
 import store.{ClaimStore}
 
 pub enum CodecError {
@@ -45,6 +45,21 @@ fn parse_trusted_csv(csv: String) -> Map<String, TrustRole> {
     return result
 }
 
+fn bool_flag(v: bool) -> str {
+    return if v { "1" } else { "0" }
+}
+
+fn parse_bool_flag(s: String) -> bool? {
+    let trimmed = s.trim()
+    if trimmed == "1" or trimmed == "true" {
+        return some(true)
+    }
+    if trimmed == "0" or trimmed == "false" {
+        return some(false)
+    }
+    return none
+}
+
 // Serializes the full ClaimStore into a deterministic, versioned line-based text format
 pub fn serialize_store(store: ClaimStore) -> String {
     var out = String("# chunkclaim v1\n")
@@ -68,6 +83,14 @@ pub fn serialize_store(store: ClaimStore) -> String {
         for (target_uuid, role) in claim.chunk_trusted {
             let role_name = role.as_str()
             out.push_str("ROLE|{pos.dimension_id}|{pos.chunk_x}|{pos.chunk_z}|{target_uuid}|{role_name}\n")
+        }
+        if not claim.flags.is_default() {
+            let f_pvp = bool_flag(claim.flags.pvp)
+            let f_exp = bool_flag(claim.flags.explosions)
+            let f_fire = bool_flag(claim.flags.fire_spread)
+            let f_mob = bool_flag(claim.flags.mob_griefing)
+            let f_pub = bool_flag(claim.flags.public_interact)
+            out.push_str("FLAG|{pos.dimension_id}|{pos.chunk_x}|{pos.chunk_z}|{f_pvp}|{f_exp}|{f_fire}|{f_mob}|{f_pub}\n")
         }
     }
 
@@ -190,6 +213,73 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
             let pos = ChunkPos.new(dim, cx, cz)
             if store.claims_by_chunk.contains(pos) {
                 store.claims_by_chunk[pos].chunk_trusted.insert(target_uuid, role)
+            }
+        } else if kind == "FLAG" {
+            if parts.len() != 9 {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("FLAG record must have 9 fields"),
+                }
+            }
+
+            let dim = i32.parse(parts[1]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid dimension_id"),
+                }
+            }
+            let cx = i32.parse(parts[2]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_x"),
+                }
+            }
+            let cz = i32.parse(parts[3]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_z"),
+                }
+            }
+            let pvp = parse_bool_flag(parts[4]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid pvp flag"),
+                }
+            }
+            let explosions = parse_bool_flag(parts[5]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid explosions flag"),
+                }
+            }
+            let fire_spread = parse_bool_flag(parts[6]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid fire_spread flag"),
+                }
+            }
+            let mob_griefing = parse_bool_flag(parts[7]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid mob_griefing flag"),
+                }
+            }
+            let public_interact = parse_bool_flag(parts[8]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid public_interact flag"),
+                }
+            }
+
+            let pos = ChunkPos.new(dim, cx, cz)
+            if store.claims_by_chunk.contains(pos) {
+                store.claims_by_chunk[pos].flags = ChunkFlags {
+                    pvp: pvp,
+                    explosions: explosions,
+                    fire_spread: fire_spread,
+                    mob_griefing: mob_griefing,
+                    public_interact: public_interact,
+                }
             }
         } else {
             fail CodecError.CorruptLine {
