@@ -3,6 +3,8 @@ pub const CHUNK_SIZE: i32 = 16
 pub const DEFAULT_MAX_CHUNKS: usize = 9
 pub const DENY_MESSAGE_COOLDOWN_MS: i64 = 1000
 pub const UNCLAIM_ALL_CONFIRM_WINDOW_MS: i64 = 15000
+pub const MS_PER_MINUTE: i64 = 60000
+pub const MS_PER_DAY: i64 = 86400000
 
 // Standard Minecraft dimension identifiers
 pub const DIM_OVERWORLD: i32 = 0

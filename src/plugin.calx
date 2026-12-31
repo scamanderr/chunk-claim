@@ -13,6 +13,7 @@ import calcite.{
     FluidSpreadCall,
     GlobalCtx,
     LIFETIME_SAVED,
+    LOG_LEVEL_INFO,
     PROVIDER_FLUID_RULES,
     PROVIDER_FLUID_RULES_OP_SPREAD,
     PROVIDER_MODE_WRAP,
@@ -26,7 +27,7 @@ import calcite.{
 }
 import std.bytes.{put_u32_le, u32_le}
 import std.math.{cos, sin}
-import calcite.attrs.{Access, Owner, Priority, config, nbt, on, permission, plugin, save, session, task}
+import calcite.attrs.{Access, Owner, Priority, config, every, nbt, on, permission, plugin, save, session, task}
 import calcite.kit.{
     CommandInput,
     Event,
@@ -55,6 +56,7 @@ import types.{
     DIM_END,
     DIM_NETHER,
     DIM_OVERWORLD,
+    MS_PER_MINUTE,
     TrustRole,
     block_to_chunk,
 }
@@ -118,13 +120,16 @@ pub struct ChunkClaim {
     config: Config
     use_claims: UseClaims
     admin_claims: AdminClaims
+    no_expire_claims: NoExpireClaims
     saved: SavedClaims
     cooldown: DenyCooldown
     border_cooldown: BorderCooldown
     pending_unclaim_all: PendingUnclaimAll
     last_chunk: LastChunk
+    expire_sweep_state: ExpireSweepState
     commands: Commands
     border_pulse_task: BorderPulseTask
+    expire_sweep_task: ExpireSweepTask
     fluid_guard: FluidGuard
     on_block_break_ev: OnBlockBreakEv
     on_block_place_ev: OnBlockPlaceEv
@@ -139,6 +144,8 @@ pub struct ChunkClaim {
     on_player_move_block_ev: OnPlayerMoveBlockEv
     on_player_teleport_ev: OnPlayerTeleportEv
     on_player_respawn_ev: OnPlayerRespawnEv
+    on_player_join_ev: OnPlayerJoinEv
+    on_player_quit_ev: OnPlayerQuitEv
 }
 
 @config
@@ -155,6 +162,8 @@ pub struct Config {
         "mob_griefing",
         "public_interact",
     ]
+    pub expire_after_days: i32 = 0
+    pub expire_check_interval_minutes: i32 = 60
 }
 
 @permission("chunkclaim.use")
@@ -162,6 +171,9 @@ pub struct UseClaims {}
 
 @permission("chunkclaim.admin", default: Access.Op)
 pub struct AdminClaims {}
+
+@permission("chunkclaim.noexpire", default: Access.Op)
+pub struct NoExpireClaims {}
 
 // Global host-managed atomic persistence record storing serialized claims
 @save(per: Owner.Global)
@@ -206,6 +218,12 @@ pub struct LastChunk {
     pub cx: i32 = 0
     pub cz: i32 = 0
     pub initialized: bool = false
+}
+
+// Tracks the last timestamp when the inactive-claim expiration sweep ran
+@session(per: Owner.Global)
+pub struct ExpireSweepState {
+    pub last_sweep_ms: i64 = 0
 }
 
 fn uuid_to_string(u: Uuid) -> String {
@@ -265,6 +283,34 @@ fn load_claim_store(ctx: RegionCtx) -> ClaimStore ! AbiError {
 }
 
 fn save_claim_store(ctx: RegionCtx, store: ClaimStore) ! AbiError {
+    let record = SavedClaims { payload: serialize_store(store) }
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY), encode_record(record))
+}
+
+fn load_claim_store_global(ctx: GlobalCtx, limit: usize) -> ClaimStore ! AbiError {
+    let bytes = match ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY)) {
+        ok(b) => b,
+        err(e) => {
+            if e.code == STATUS_NOT_FOUND {
+                return ClaimStore.new(limit)
+            }
+            fail e
+        },
+    }
+    if bytes.is_empty() {
+        return ClaimStore.new(limit)
+    }
+    let ok(record) = decode_record<SavedClaims>(bytes) else return ClaimStore.new(limit)
+    if record.payload.is_empty() {
+        return ClaimStore.new(limit)
+    }
+    return match deserialize_store(record.payload, limit) {
+        ok(s) => s,
+        err(_) => ClaimStore.new(limit),
+    }
+}
+
+fn save_claim_store_global(ctx: GlobalCtx, store: ClaimStore) ! AbiError {
     let record = SavedClaims { payload: serialize_store(store) }
     try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY), encode_record(record))
 }
@@ -1324,4 +1370,73 @@ pub fn on_player_respawn_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let to_chunk = block_to_chunk(dim, floor_coord(at_pos.x), floor_coord(at_pos.z))
 
     try notify_territory_change(ctx, p, to_chunk, to_chunk)
+}
+
+fn track_player_activity(ctx: RegionCtx, p: Player) ! AbiError {
+    let uuid = uuid_to_string(try ctx.player_uuid(p))
+    let name = try ctx.player_name(p)
+    let now = try ctx.server_now_millis()
+    let exempt = (try NoExpireClaims.check(ctx, p)) or (try is_admin(ctx, p))
+    var store = try load_claim_store(ctx)
+    store.record_player_seen(uuid, name, now, exempt)
+    try save_claim_store(ctx, store)
+}
+
+@on("player_join", priority: Priority.Observe)
+pub fn on_player_join_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    try track_player_activity(ctx, p)
+}
+
+@on("player_quit", priority: Priority.Observe)
+pub fn on_player_quit_ev(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    try track_player_activity(ctx, p)
+}
+
+// Periodic global sweep (1-minute heartbeat) checking whether inactive claims should expire
+@every(ticks: 1200)
+pub fn expire_sweep_task(ctx: GlobalCtx) ! AbiError {
+    let cfg = try Config.get(ctx)
+    if cfg.expire_after_days <= 0 {
+        return
+    }
+
+    let interval_min = if cfg.expire_check_interval_minutes <= 0 { 60 } else { cfg.expire_check_interval_minutes }
+    let interval_ms = i64(interval_min) * MS_PER_MINUTE
+    let now = try ctx.server_now_millis()
+
+    var state = try ExpireSweepState.of(ctx)
+    if state.last_sweep_ms > 0 and (now - state.last_sweep_ms) < interval_ms {
+        return
+    }
+    state.last_sweep_ms = now
+    try state.put(ctx)
+
+    let limit = if cfg.max_chunks_per_player <= 0 {
+        DEFAULT_MAX_CHUNKS
+    } else {
+        usize.wrap(cfg.max_chunks_per_player)
+    }
+
+    var store = try load_claim_store_global(ctx, limit)
+    var online = Set<String>()
+    let players = try ctx.server_players()
+    for info in players {
+        let p = Player { raw: info.player }
+        if let ok(u) = ctx.player_uuid(p) {
+            online.insert(uuid_to_string(u))
+        }
+    }
+
+    let expired = store.expire_inactive_owners(now, cfg.expire_after_days, online)
+    if not expired.is_empty() {
+        try save_claim_store_global(ctx, store)
+        for report in expired {
+            try ctx.log(
+                LOG_LEVEL_INFO,
+                "[ChunkClaim] Expired {report.released_chunks} inactive claim(s) owned by {report.owner_name} ({report.owner_uuid}).",
+            )
+        }
+    }
 }

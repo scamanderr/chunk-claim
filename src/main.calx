@@ -2,7 +2,7 @@
 // auto-saves after mutating commands, dispatches protection events, and flushes on shutdown.
 
 import types.{DEFAULT_MAX_CHUNKS, TrustRole}
-import store.{ClaimStore}
+import store.{ClaimStore, ExpiredOwnerReport}
 import persistence.{
     DEFAULT_DATA_DIR,
     DEFAULT_CLAIMS_FILE,
@@ -227,5 +227,29 @@ impl ChunkClaimPlugin {
 
     pub fn handle_player_disconnect(mut self, player_uuid: String) {
         self.cooldowns.clear_player(player_uuid)
+    }
+
+    pub fn handle_player_seen(
+        mut self,
+        player_uuid: String,
+        player_name: String,
+        now_ms: i64,
+        no_expire: bool,
+    ) ! PersistenceError {
+        self.store.record_player_seen(player_uuid, player_name, now_ms, no_expire)
+        try self.save()
+    }
+
+    pub fn sweep_inactive_claims(
+        mut self,
+        now_ms: i64,
+        expire_after_days: i32,
+        online_uuids: Set<String>,
+    ) -> List<ExpiredOwnerReport> ! PersistenceError {
+        let reports = self.store.expire_inactive_owners(now_ms, expire_after_days, online_uuids)
+        if not reports.is_empty() {
+            try self.save()
+        }
+        return reports
     }
 }

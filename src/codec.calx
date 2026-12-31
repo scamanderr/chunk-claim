@@ -70,6 +70,18 @@ pub fn serialize_store(store: ClaimStore) -> String {
         }
     }
 
+    var emitted_seen = Set<String>()
+    for (uuid, seen_ms) in store.last_seen_ms {
+        let no_exp = bool_flag(store.no_expire_owners.contains(uuid))
+        out.push_str("SEEN|{uuid}|{seen_ms}|{no_exp}\n")
+        emitted_seen.insert(uuid.copy())
+    }
+    for uuid in store.no_expire_owners {
+        if not emitted_seen.contains(uuid) {
+            out.push_str("SEEN|{uuid}|0|1\n")
+        }
+    }
+
     for (owner_uuid, trusted_map) in store.trusted_by_owner {
         if trusted_map.len() > 0 {
             let trusted_csv = join_trusted(trusted_map)
@@ -124,6 +136,34 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
             }
 
             store.remember_name(parts[1], parts[2])
+        } else if kind == "SEEN" {
+            if parts.len() != 4 {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("SEEN record must have 4 fields"),
+                }
+            }
+
+            let uuid = parts[1].copy()
+            let seen_ms = i64.parse(parts[2]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid last_seen_ms timestamp"),
+                }
+            }
+            let no_expire = parse_bool_flag(parts[3]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid no_expire flag"),
+                }
+            }
+
+            if seen_ms > 0 {
+                store.last_seen_ms.insert(uuid.copy(), seen_ms)
+            }
+            if no_expire {
+                store.no_expire_owners.insert(uuid)
+            }
         } else if kind == "TRUST" {
             if parts.len() != 3 {
                 fail CodecError.CorruptLine {

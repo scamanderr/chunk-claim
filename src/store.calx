@@ -1,7 +1,7 @@
 // In-memory claim indices (claims_by_chunk, chunks_by_owner, trusted_by_owner)
 // and state mutations (claim, unclaim, admin_unclaim, trust, untrust).
 
-import types.{ChunkFlags, ChunkPos, Claim, ClaimFlag, DEFAULT_MAX_CHUNKS, TrustRole}
+import types.{ChunkFlags, ChunkPos, Claim, ClaimFlag, DEFAULT_MAX_CHUNKS, MS_PER_DAY, TrustRole}
 
 pub enum ClaimError {
     AlreadyClaimed { owner_uuid: String }
@@ -26,12 +26,20 @@ pub enum FlagError {
     NotOwner { owner_uuid: String }
 }
 
+pub struct ExpiredOwnerReport {
+    pub owner_uuid: String
+    pub owner_name: String
+    pub released_chunks: usize
+}
+
 pub struct ClaimStore {
     pub max_chunks_per_player: usize
     pub claims_by_chunk: Map<ChunkPos, Claim>
     pub chunks_by_owner: Map<String, List<ChunkPos>>
     pub trusted_by_owner: Map<String, Map<String, TrustRole>>
     pub names_by_uuid: Map<String, String>
+    pub last_seen_ms: Map<String, i64>
+    pub no_expire_owners: Set<String>
 }
 
 impl ClaimStore {
@@ -42,6 +50,8 @@ impl ClaimStore {
             chunks_by_owner: Map<String, List<ChunkPos>>(),
             trusted_by_owner: Map<String, Map<String, TrustRole>>(),
             names_by_uuid: Map<String, String>(),
+            last_seen_ms: Map<String, i64>(),
+            no_expire_owners: Set<String>(),
         }
     }
 
@@ -159,6 +169,7 @@ impl ClaimStore {
         var owner_chunks = self.get_owner_chunks(owner_uuid)
         owner_chunks.push(pos)
         self.chunks_by_owner.insert(owner_uuid.copy(), owner_chunks)
+        self.last_seen_ms.insert(owner_uuid.copy(), now)
     }
 
     // Releases a chunk if the requester is its owner
@@ -298,6 +309,83 @@ impl ClaimStore {
         }
 
         self.claims_by_chunk[pos].flags.set(flag, enabled)
+    }
+
+    // Records a player's activity timestamp and expiration-exemption flag (on join/quit)
+    pub fn record_player_seen(mut self, uuid: String, name: String, now_ms: i64, no_expire: bool) {
+        self.remember_name(uuid, name)
+        self.last_seen_ms.insert(uuid.copy(), now_ms)
+        if no_expire {
+            self.no_expire_owners.insert(uuid.copy())
+        } else {
+            self.no_expire_owners.remove(uuid)
+        }
+    }
+
+    pub fn get_last_seen(self, uuid: String) -> i64? {
+        return self.last_seen_ms.get(uuid)
+    }
+
+    pub fn is_no_expire(self, uuid: String) -> bool {
+        return self.no_expire_owners.contains(uuid)
+    }
+
+    // Sweeps and releases all claims belonging to owners inactive longer than expire_after_days.
+    // Skips online players and owners marked with no_expire (chunkclaim.noexpire / admin).
+    pub fn expire_inactive_owners(
+        mut self,
+        now_ms: i64,
+        expire_after_days: i32,
+        online_uuids: Set<String>,
+    ) -> List<ExpiredOwnerReport> {
+        var reports = List<ExpiredOwnerReport>()
+        if expire_after_days <= 0 {
+            return reports
+        }
+
+        let threshold_ms = i64(expire_after_days) * MS_PER_DAY
+        var expired_owners = List<String>()
+
+        for (owner_uuid, chunks) in self.chunks_by_owner {
+            if chunks.is_empty() {
+                continue
+            }
+            if online_uuids.contains(owner_uuid) or self.no_expire_owners.contains(owner_uuid) {
+                continue
+            }
+
+            // Use recorded last_seen_ms, falling back to the newest claim timestamp for legacy data
+            var reference_ms: i64 = 0
+            if let seen = self.last_seen_ms.find(owner_uuid) {
+                reference_ms = seen
+            } else {
+                for pos in chunks {
+                    if let claim = self.claims_by_chunk.find(pos) {
+                        if claim.created_at > reference_ms {
+                            reference_ms = claim.created_at
+                        }
+                    }
+                }
+            }
+
+            if reference_ms > 0 and now_ms > reference_ms and (now_ms - reference_ms) > threshold_ms {
+                expired_owners.push(owner_uuid.copy())
+            }
+        }
+
+        for owner_uuid in expired_owners {
+            let owner_name = self.display_name(owner_uuid)
+            let released = self.unclaim_all(owner_uuid)
+            if released > 0 {
+                reports.push(ExpiredOwnerReport {
+                    owner_uuid: owner_uuid.copy(),
+                    owner_name: owner_name,
+                    released_chunks: released,
+                })
+            }
+        }
+
+        return reports
     }
 
     // Rebuilds all in-memory indices when loading persisted claims on server boot

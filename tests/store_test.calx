@@ -1,4 +1,4 @@
-import chunkclaim.types.{ActionKind, ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END, TrustRole}
+import chunkclaim.types.{ActionKind, ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END, MS_PER_DAY, TrustRole}
 import chunkclaim.store.{ClaimStore, ClaimError, UnclaimError, TrustError}
 import chunkclaim.permissions.{can_interact, can_perform, can_border_affect, can_explosion_break}
 
@@ -256,4 +256,53 @@ fn test_granular_trust_roles_and_per_chunk_override() ! ClaimError {
     }
     assert(not can_perform(store, bob, false, c1, ActionKind.Build), "c1 must revert to global Container role")
     assert(can_perform(store, bob, false, c1, ActionKind.Container), "c1 must still allow Container from global trust")
+}
+
+@test
+fn test_inactive_claim_expiration_sweep() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let day0: i64 = 1700000000000
+    let day31: i64 = day0 + (31 * MS_PER_DAY)
+
+    let inactive = String("uuid-inactive")
+    let active = String("uuid-active")
+    let online_old = String("uuid-online-old")
+    let exempt = String("uuid-exempt")
+
+    // Inactive player claimed 2 chunks across dimensions on day 0
+    try store.claim(inactive, ChunkPos.new(DIM_OVERWORLD, 0, 0), day0)
+    try store.claim(inactive, ChunkPos.new(DIM_NETHER, 1, 1), day0)
+    store.record_player_seen(inactive, String("InactivePlayer"), day0, false)
+
+    // Active player was seen 5 days ago
+    try store.claim(active, ChunkPos.new(DIM_OVERWORLD, 2, 0), day0)
+    store.record_player_seen(active, String("ActivePlayer"), day31 - (5 * MS_PER_DAY), false)
+
+    // Online player has old last_seen_ms but is currently connected
+    try store.claim(online_old, ChunkPos.new(DIM_OVERWORLD, 3, 0), day0)
+    store.record_player_seen(online_old, String("OnlinePlayer"), day0, false)
+
+    // Exempt player (chunkclaim.noexpire / admin) has old last_seen_ms
+    try store.claim(exempt, ChunkPos.new(DIM_OVERWORLD, 4, 0), day0)
+    store.record_player_seen(exempt, String("VipPlayer"), day0, true)
+
+    var online_set = Set<String>()
+    online_set.insert(online_old.copy())
+
+    // Disabled when expire_after_days == 0
+    let disabled = store.expire_inactive_owners(day31, 0, online_set)
+    assert(disabled.is_empty(), "expiration disabled when expire_after_days == 0")
+    assert(store.owner_chunk_count(inactive) == 2, "inactive claims must remain when disabled")
+
+    // Sweep with 30-day threshold expires only `inactive`
+    let reports = store.expire_inactive_owners(day31, 30, online_set)
+    assert(reports.len() == 1, "exactly one owner should expire")
+    assert(reports[0].owner_uuid == inactive, "expired owner must be inactive")
+    assert(reports[0].owner_name == "InactivePlayer", "report must include cached display name")
+    assert(reports[0].released_chunks == 2, "both chunks across dimensions must be released")
+
+    assert(store.owner_chunk_count(inactive) == 0, "inactive player chunks must be cleared")
+    assert(store.owner_chunk_count(active) == 1, "active player chunk must remain")
+    assert(store.owner_chunk_count(online_old) == 1, "online player chunk must remain")
+    assert(store.owner_chunk_count(exempt) == 1, "noexpire player chunk must remain")
 }
