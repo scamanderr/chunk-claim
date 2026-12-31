@@ -47,6 +47,17 @@ import calcite.kit.{
     suggest,
     to_bytes,
 }
+import calcite.world_tools.{
+    CAUSE_CREEPER,
+    CAUSE_FIREBALL,
+    CAUSE_MOB,
+    CAUSE_WITHER,
+    Guard,
+    all_explosions,
+    all_fire,
+    mask_of,
+    set_guards,
+}
 import std.nbt.{Tag}
 
 import types.{
@@ -148,6 +159,7 @@ pub struct ChunkClaim {
     on_player_respawn_ev: OnPlayerRespawnEv
     on_player_join_ev: OnPlayerJoinEv
     on_player_quit_ev: OnPlayerQuitEv
+    on_server_started_ev: OnServerStartedEv
 }
 
 @config
@@ -236,8 +248,7 @@ fn uuid_to_string(u: Uuid) -> String {
     return "{u.most}:{u.least}"
 }
 
-fn world_dimension_id(ctx: RegionCtx, world: World) -> i32 ! AbiError {
-    let name = try ctx.world_name(world)
+fn dim_id_from_world_name(name: String) -> i32 {
     if name == "minecraft:the_nether" or name.contains("nether") {
         return DIM_NETHER
     }
@@ -245,6 +256,63 @@ fn world_dimension_id(ctx: RegionCtx, world: World) -> i32 ! AbiError {
         return DIM_END
     }
     return DIM_OVERWORLD
+}
+
+fn world_dimension_id(ctx: RegionCtx, world: World) -> i32 ! AbiError {
+    return dim_id_from_world_name(try ctx.world_name(world))
+}
+
+fn build_world_guards(store: ClaimStore, dim: i32, min_y: i32, max_y: i32) -> List<Guard> {
+    var guards = List<Guard>()
+    let fire_mask = all_fire()
+    let mob_mask = mask_of([CAUSE_MOB, CAUSE_CREEPER, CAUSE_FIREBALL, CAUSE_WITHER])
+    let exp_mask = all_explosions()
+
+    for (pos, claim) in store.claims_by_chunk {
+        if pos.dimension_id != dim {
+            continue
+        }
+        var deny = 0u64
+        if not claim.flags.fire_spread {
+            deny |= fire_mask
+        }
+        if not claim.flags.mob_griefing {
+            deny |= mob_mask
+        }
+        if not claim.flags.explosions {
+            deny |= exp_mask
+        }
+        if deny != 0u64 {
+            guards.push(Guard {
+                min: BlockPos { x: pos.min_block_x(), y: min_y, z: pos.min_block_z() },
+                max: BlockPos { x: pos.max_block_x(), y: max_y, z: pos.max_block_z() },
+                deny: deny,
+            })
+        }
+    }
+    return guards
+}
+
+fn sync_world_guards_region(ctx: RegionCtx, store: ClaimStore) ! AbiError {
+    let worlds = try ctx.server_worlds()
+    for info in worlds {
+        let world = World { raw: info.world }
+        let dim = try world_dimension_id(ctx, world)
+        let max_y = info.min_y + info.height - 1
+        let guards = build_world_guards(store, dim, info.min_y, max_y)
+        try set_guards(ctx, world, guards)
+    }
+}
+
+fn sync_world_guards_global(ctx: GlobalCtx, store: ClaimStore) ! AbiError {
+    let worlds = try ctx.server_worlds()
+    for info in worlds {
+        let world = World { raw: info.world }
+        let dim = dim_id_from_world_name(try ctx.world_name(world))
+        let max_y = info.min_y + info.height - 1
+        let guards = build_world_guards(store, dim, info.min_y, max_y)
+        try set_guards(ctx, world, guards)
+    }
 }
 
 fn floor_coord(v: f64) -> i32 {
@@ -291,6 +359,10 @@ fn load_claim_store(ctx: RegionCtx) -> ClaimStore ! AbiError {
 fn save_claim_store(ctx: RegionCtx, store: ClaimStore) ! AbiError {
     let record = SavedClaims { payload: serialize_store(store) }
     try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY), encode_record(record))
+    match sync_world_guards_region(ctx, store) {
+        ok => {},
+        err(_) => {},
+    }
 }
 
 fn load_claim_store_global(ctx: GlobalCtx, limit: usize) -> ClaimStore ! AbiError {
@@ -319,6 +391,10 @@ fn load_claim_store_global(ctx: GlobalCtx, limit: usize) -> ClaimStore ! AbiErro
 fn save_claim_store_global(ctx: GlobalCtx, store: ClaimStore) ! AbiError {
     let record = SavedClaims { payload: serialize_store(store) }
     try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, String(CLAIMS_DATA_KEY), encode_record(record))
+    match sync_world_guards_global(ctx, store) {
+        ok => {},
+        err(_) => {},
+    }
 }
 
 fn notify_denied(ctx: RegionCtx, p: Player, message: String) ! AbiError {
@@ -1309,6 +1385,67 @@ pub fn on_entity_damage_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let entity = Entity { raw: entity_raw }
     let snap = try ctx.entity_snapshot(entity)
     let entity_id = try ctx.id_name(RegistryEntry { raw: snap.kind })
+    let victim_kind = entity_id.trim_prefix("minecraft:")
+
+    // 1. Enforce per-chunk PvP flag on ranged/indirect player-vs-player damage (bows, tridents, potions, etc.)
+    if victim_kind == "player" {
+        let attacker_raw = e.get<u64>("attacker") else return
+        let attacker_entity = Entity { raw: attacker_raw }
+        let ok(attacker_snap) = ctx.entity_snapshot(attacker_entity) else return
+        let ok(attacker_id) = ctx.id_name(RegistryEntry { raw: attacker_snap.kind }) else return
+        if attacker_id.trim_prefix("minecraft:") != "player" {
+            return
+        }
+
+        // Ignore self-inflicted damage (e.g. punch bow or ender pearl)
+        let victim_uuid = Uuid { most: snap.uuid_most, least: snap.uuid_least }
+        let attacker_uuid_val = Uuid { most: attacker_snap.uuid_most, least: attacker_snap.uuid_least }
+        if victim_uuid.most == attacker_uuid_val.most and victim_uuid.least == attacker_uuid_val.least {
+            return
+        }
+
+        let world = try ctx.entity_world(entity)
+        let dim = try world_dimension_id(ctx, world)
+        let store = try load_claim_store(ctx)
+        var dummy_cd = DenyCooldownTracker.new(0)
+
+        let attacker_player = match ctx.player_by_uuid(attacker_uuid_val) {
+            ok(p) => some(p),
+            err(_) => none,
+        }
+        let attacker_is_admin = if let p = attacker_player {
+            try is_admin(ctx, p)
+        } else {
+            false
+        }
+        let lang = if let p = attacker_player {
+            player_lang(ctx, p)
+        } else {
+            Lang.En
+        }
+
+        let pvp_decision = on_pvp_damage(store, mut dummy_cd, PvpEvent {
+            attacker_uuid: uuid_to_string(attacker_uuid_val),
+            attacker_is_admin: attacker_is_admin,
+            dimension_id: dim,
+            attacker_x: floor_coord(attacker_snap.x),
+            attacker_z: floor_coord(attacker_snap.z),
+            victim_x: floor_coord(snap.x),
+            victim_z: floor_coord(snap.z),
+            now_ms: try ctx.server_now_millis(),
+            lang: lang,
+        })
+        if pvp_decision.cancelled {
+            try Event.cancel(ctx, true)
+            if let p = attacker_player {
+                if let msg = pvp_decision.action_bar_message {
+                    try notify_denied(ctx, p, msg)
+                }
+            }
+        }
+        return
+    }
+
     let registry = ProtectedEntityRegistry.default()
     if not registry.is_protected(entity_id) {
         return
@@ -1319,20 +1456,63 @@ pub fn on_entity_damage_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let store = try load_claim_store(ctx)
     var dummy_cd = DenyCooldownTracker.new(0)
 
-    // Non-player environmental/explosion damage to protected entities in claimed chunks
-    if e.get<u64>("attacker") == none {
-        let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
-            attacker_uuid: none,
-            attacker_is_admin: false,
-            dimension_id: dim,
-            entity_x: floor_coord(snap.x),
-            entity_z: floor_coord(snap.z),
-            entity_id: entity_id,
-            now_ms: try ctx.server_now_millis(),
-        })
-        if decision.cancelled {
-            try Event.cancel(ctx, true)
+    // 2. Player ranged/indirect damage to protected entities (e.g. shooting sheep/villagers with a bow)
+    if let attacker_raw = e.get<u64>("attacker") {
+        let attacker_entity = Entity { raw: attacker_raw }
+        if let ok(attacker_snap) = ctx.entity_snapshot(attacker_entity) {
+            if let ok(attacker_id) = ctx.id_name(RegistryEntry { raw: attacker_snap.kind }) {
+                if attacker_id.trim_prefix("minecraft:") == "player" {
+                    let attacker_uuid_val = Uuid { most: attacker_snap.uuid_most, least: attacker_snap.uuid_least }
+                    let attacker_player = match ctx.player_by_uuid(attacker_uuid_val) {
+                        ok(p) => some(p),
+                        err(_) => none,
+                    }
+                    let attacker_is_admin = if let p = attacker_player {
+                        try is_admin(ctx, p)
+                    } else {
+                        false
+                    }
+                    let lang = if let p = attacker_player {
+                        player_lang(ctx, p)
+                    } else {
+                        Lang.En
+                    }
+                    let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
+                        attacker_uuid: some(uuid_to_string(attacker_uuid_val)),
+                        attacker_is_admin: attacker_is_admin,
+                        dimension_id: dim,
+                        entity_x: floor_coord(snap.x),
+                        entity_z: floor_coord(snap.z),
+                        entity_id: entity_id,
+                        now_ms: try ctx.server_now_millis(),
+                        lang: lang,
+                    })
+                    if decision.cancelled {
+                        try Event.cancel(ctx, true)
+                        if let p = attacker_player {
+                            if let msg = decision.action_bar_message {
+                                try notify_denied(ctx, p, msg)
+                            }
+                        }
+                    }
+                }
+            }
         }
+        return
+    }
+
+    // 3. Non-player environmental/explosion damage to protected entities in claimed chunks
+    let decision = on_entity_damage(store, mut dummy_cd, registry, EntityDamageEvent {
+        attacker_uuid: none,
+        attacker_is_admin: false,
+        dimension_id: dim,
+        entity_x: floor_coord(snap.x),
+        entity_z: floor_coord(snap.z),
+        entity_id: entity_id,
+        now_ms: try ctx.server_now_millis(),
+    })
+    if decision.cancelled {
+        try Event.cancel(ctx, true)
     }
 }
 
@@ -1448,6 +1628,18 @@ pub fn on_player_join_ev(ctx: RegionCtx, e: Event) ! AbiError {
 pub fn on_player_quit_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let p = e.player("player") else return
     try track_player_activity(ctx, p)
+}
+
+@on("server_started", priority: Priority.Observe)
+pub fn on_server_started_ev(ctx: GlobalCtx, _e: Event) ! AbiError {
+    let cfg = try Config.get(ctx)
+    let limit = if cfg.max_chunks_per_player <= 0 {
+        DEFAULT_MAX_CHUNKS
+    } else {
+        usize.wrap(cfg.max_chunks_per_player)
+    }
+    let store = try load_claim_store_global(ctx, limit)
+    try sync_world_guards_global(ctx, store)
 }
 
 // Periodic global sweep (1-minute heartbeat) checking whether inactive claims should expire
