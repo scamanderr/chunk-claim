@@ -224,7 +224,7 @@ fn test_granular_trust_roles_and_chunk_overrides_commands() {
     assert(bob_info_b.message.contains("Access: access"), "bob should see global access role in chunk B")
 
     let owner_info_a = handle_claim_info(store, alice_a)
-    assert(owner_info_a.message.contains("Bob (container [chunk])"), "owner should see chunk override badge")
+    assert(owner_info_a.message.contains("Bob (container)"), "owner should see bob's container role in chunk A")
 
     // Removing per-chunk override falls back to global access role
     let chunk_untrust = handle_claim_untrust(mut store, alice_a, String("uuid-bob"), String("Bob"))

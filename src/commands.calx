@@ -426,7 +426,7 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
                 }
                 let name = store.display_name(uuid)
                 let role_name = localized_role(ctx.lang, role)
-                joined.push_str("{name} ({role_name} [chunk])")
+                joined.push_str("{name} ({role_name})")
                 first = false
             }
             trusted_text = joined
