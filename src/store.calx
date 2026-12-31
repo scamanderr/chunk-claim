@@ -40,6 +40,7 @@ pub struct ClaimStore {
     pub names_by_uuid: Map<String, String>
     pub last_seen_ms: Map<String, i64>
     pub no_expire_owners: Set<String>
+    pub custom_limits: Map<String, usize>
 }
 
 impl ClaimStore {
@@ -52,6 +53,7 @@ impl ClaimStore {
             names_by_uuid: Map<String, String>(),
             last_seen_ms: Map<String, i64>(),
             no_expire_owners: Set<String>(),
+            custom_limits: Map<String, usize>(),
         }
     }
 
@@ -143,17 +145,57 @@ impl ClaimStore {
         return none
     }
 
+    // Sets an explicit per-player chunk quota override (via /claim admin setlimit)
+    pub fn set_custom_limit(mut self, uuid: String, limit: usize) {
+        self.custom_limits.insert(uuid.copy(), limit)
+    }
+
+    // Removes a player's custom quota override, returning true if one existed
+    pub fn clear_custom_limit(mut self, uuid: String) -> bool {
+        if not self.custom_limits.contains(uuid) {
+            return false
+        }
+        _ = self.custom_limits.remove(uuid)
+        return true
+    }
+
+    pub fn get_custom_limit(self, uuid: String) -> usize? {
+        return self.custom_limits.get(uuid)
+    }
+
+    // Resolves a player's effective chunk limit:
+    // custom admin override > highest granted permission tier > default server limit
+    pub fn effective_limit(self, owner_uuid: String, permission_tier_limit: usize = 0) -> usize {
+        if let custom = self.custom_limits.get(owner_uuid) {
+            return custom
+        }
+        if permission_tier_limit > self.max_chunks_per_player {
+            return permission_tier_limit
+        }
+        return self.max_chunks_per_player
+    }
+
     // Claims a chunk for the given owner after validating availability and quota
-    pub fn claim(mut self, owner_uuid: String, pos: ChunkPos, now: i64) ! ClaimError {
+    pub fn claim(
+        mut self,
+        owner_uuid: String,
+        pos: ChunkPos,
+        now: i64,
+        unlimited: bool = false,
+        permission_tier_limit: usize = 0,
+    ) ! ClaimError {
         if let existing = self.claims_by_chunk.find(pos) {
             fail ClaimError.AlreadyClaimed { owner_uuid: existing.owner_uuid.copy() }
         }
 
-        let current_count = self.owner_chunk_count(owner_uuid)
-        if current_count >= self.max_chunks_per_player {
-            fail ClaimError.QuotaExceeded {
-                current: current_count,
-                limit: self.max_chunks_per_player,
+        if not unlimited {
+            let current_count = self.owner_chunk_count(owner_uuid)
+            let limit = self.effective_limit(owner_uuid, permission_tier_limit)
+            if current_count >= limit {
+                fail ClaimError.QuotaExceeded {
+                    current: current_count,
+                    limit: limit,
+                }
             }
         }
 

@@ -77,6 +77,7 @@ import permissions.{can_border_affect, can_interact}
 import codec.{deserialize_store, serialize_store}
 import commands.{
     CommandContext,
+    handle_admin_setlimit,
     handle_admin_unclaim,
     handle_claim,
     handle_claim_flag,
@@ -121,6 +122,7 @@ pub struct ChunkClaim {
     use_claims: UseClaims
     admin_claims: AdminClaims
     no_expire_claims: NoExpireClaims
+    unlimited_claims: UnlimitedClaims
     saved: SavedClaims
     cooldown: DenyCooldown
     border_cooldown: BorderCooldown
@@ -164,6 +166,7 @@ pub struct Config {
     ]
     pub expire_after_days: i32 = 0
     pub expire_check_interval_minutes: i32 = 60
+    pub quota_tiers: List<i64> = [16, 32, 64]
 }
 
 @permission("chunkclaim.use")
@@ -174,6 +177,9 @@ pub struct AdminClaims {}
 
 @permission("chunkclaim.noexpire", default: Access.Op)
 pub struct NoExpireClaims {}
+
+@permission("chunkclaim.unlimited", default: Access.Nobody)
+pub struct UnlimitedClaims {}
 
 // Global host-managed atomic persistence record storing serialized claims
 @save(per: Owner.Global)
@@ -429,6 +435,25 @@ fn player_lang(ctx: RegionCtx, p: Player) -> Lang {
     return resolve_lang(client_locale, default_lang)
 }
 
+fn resolve_permission_tier_limit(ctx: RegionCtx, p: Player) -> usize ! AbiError {
+    let cfg = try Config.get(ctx)
+    var best: usize = 0
+    for tier in cfg.quota_tiers {
+        if tier <= 0 {
+            continue
+        }
+        let node = "chunkclaim.limit.{tier}"
+        // Default granted_to=5 (Access.Nobody) so tiers only apply when granted by a permission provider
+        if try ctx.permission_check_default(p, node, 5u32) {
+            let candidate = usize.wrap(tier)
+            if candidate > best {
+                best = candidate
+            }
+        }
+    }
+    return best
+}
+
 fn make_command_ctx(ctx: RegionCtx, p: Player) -> CommandContext ! AbiError {
     let loc = try ctx.player_location(p)
     let dim = try world_dimension_id(ctx, World { raw: loc.world })
@@ -441,6 +466,8 @@ fn make_command_ctx(ctx: RegionCtx, p: Player) -> CommandContext ! AbiError {
         block_z: floor_coord(loc.z),
         now: try ctx.server_now_millis(),
         lang: player_lang(ctx, p),
+        has_unlimited_quota: try UnlimitedClaims.check(ctx, p),
+        permission_tier_limit: try resolve_permission_tier_limit(ctx, p),
     }
 }
 
@@ -483,8 +510,12 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
                 ok(v) => (v ?? String()).to_lower_root(),
                 err(_) => String(),
             }
-            if admin and sub == "admin" and String("unclaim").starts_with(prefix) {
-                choices.push(String("unclaim"))
+            if admin and sub == "admin" {
+                for admin_opt in ["unclaim", "setlimit"] {
+                    if admin_opt.starts_with(prefix) {
+                        choices.push(String(admin_opt))
+                    }
+                }
             } else if sub == "flag" {
                 let cfg = try Config.get(ctx)
                 var candidates = List<String>()
@@ -544,6 +575,37 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
                 for state_opt in ["on", "off"] {
                     if state_opt.starts_with(prefix) {
                         choices.push(String(state_opt))
+                    }
+                }
+            } else if admin and sub == "admin" {
+                let action = match arg_text(cmd, "action") {
+                    ok(v) => (v ?? String()).to_lower_root(),
+                    err(_) => String(),
+                }
+                if action == "setlimit" {
+                    let players = try ctx.server_players()
+                    for info in players {
+                        let candidate = Player { raw: info.player }
+                        let ok(pname) = ctx.player_name(candidate) else continue
+                        if pname.to_lower_root().starts_with(prefix) {
+                            choices.push(pname)
+                        }
+                    }
+                }
+            }
+        } else if arg_name == "extra" {
+            let sub = match arg_text(cmd, "sub") {
+                ok(v) => (v ?? String()).to_lower_root(),
+                err(_) => String(),
+            }
+            let action = match arg_text(cmd, "action") {
+                ok(v) => (v ?? String()).to_lower_root(),
+                err(_) => String(),
+            }
+            if admin and sub == "admin" and action == "setlimit" {
+                for limit_opt in ["reset", "16", "32", "64"] {
+                    if limit_opt.starts_with(prefix) {
+                        choices.push(String(limit_opt))
                     }
                 }
             }
@@ -773,6 +835,23 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
             if action == "unclaim" {
                 handle_admin_unclaim(mut store, cctx)
+            } else if action == "setlimit" {
+                let target_name = (try arg_text(cmd, "value")) ?? String()
+                let limit_str = (try arg_text(cmd, "extra")) ?? String()
+                if target_name.is_empty() or limit_str.is_empty() {
+                    fail Text.plain(tr(cctx.lang, MsgKey.AdminSetLimitUsage))
+                }
+                let resolved = if let online = try resolve_player_uuid(ctx, target_name) {
+                    some(online)
+                } else if let cached = store.find_uuid_by_name(target_name) {
+                    some(cached)
+                } else {
+                    none
+                }
+                let (target_uuid, resolved_name) = resolved else {
+                    fail Text.plain(tr1(cctx.lang, MsgKey.TrustPlayerOffline, "%player%", target_name))
+                }
+                handle_admin_setlimit(mut store, cctx, target_uuid, resolved_name, limit_str)
             } else {
                 fail Text.plain(tr(cctx.lang, MsgKey.ClaimAdminUsage))
             }
@@ -799,12 +878,13 @@ impl Part for Commands {
         let sub_arg = arg_spec("sub", "word", LinkedMap<String, Tag>(), true)
         let action_arg = arg_spec("action", "word", LinkedMap<String, Tag>(), true)
         let value_arg = arg_spec("value", "word", LinkedMap<String, Tag>(), true)
+        let extra_arg = arg_spec("extra", "word", LinkedMap<String, Tag>(), true)
         let player_arg = arg_spec("player", "word", LinkedMap<String, Tag>(), true)
         let role_arg = arg_spec("role", "word", LinkedMap<String, Tag>(), true)
 
         _ = try ctx.command_register(command_spec(
             [String("claim")],
-            [sub_arg.copy(), action_arg.copy(), value_arg],
+            [sub_arg.copy(), action_arg.copy(), value_arg, extra_arg],
             0,
             "chunkclaim.use",
             "region",

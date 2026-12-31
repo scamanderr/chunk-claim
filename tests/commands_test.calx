@@ -7,6 +7,7 @@ import chunkclaim.commands.{
     handle_unclaim_all_request,
     handle_unclaim_all_confirm,
     handle_admin_unclaim,
+    handle_admin_setlimit,
     handle_trust,
     handle_untrust,
     handle_claim_trust,
@@ -274,4 +275,76 @@ fn test_claim_flag_command_and_allowlist() {
     assert(not bad_flag.ok, "unknown flag must fail")
     let bad_val = handle_claim_flag(mut store, alice, String("pvp"), String("maybe"), limited_allowlist)
     assert(not bad_val.ok, "invalid toggle value must fail")
+}
+
+@test
+fn test_dynamic_quota_tiers_unlimited_and_admin_setlimit() {
+    var store = ClaimStore.new(1)
+    let admin = make_ctx("uuid-admin", "Admin", true, DIM_OVERWORLD, 0, 0)
+    let bob = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 0, 0)
+
+    // Non-admin cannot run setlimit
+    let denied = handle_admin_setlimit(mut store, bob, String("uuid-alice"), String("Alice"), String("5"))
+    assert(not denied.ok and not denied.mutated, "non-admin must be denied setlimit")
+
+    // Invalid and negative values fail
+    let bad = handle_admin_setlimit(mut store, admin, String("uuid-alice"), String("Alice"), String("-3"))
+    assert(not bad.ok and not bad.mutated, "negative limit must fail")
+
+    // Admin sets custom limit of 3 for Alice
+    let set_ok = handle_admin_setlimit(mut store, admin, String("uuid-alice"), String("Alice"), String("3"))
+    assert(set_ok.ok and set_ok.mutated, "admin setlimit should succeed")
+    assert(store.effective_limit(String("uuid-alice")) == 3, "custom limit should be 3")
+
+    // Alice can now claim 3 chunks (beyond default 1)
+    assert(handle_claim(mut store, make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 0, 0)).ok, "claim 1/3")
+    assert(handle_claim(mut store, make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 16, 0)).ok, "claim 2/3")
+    let c3 = handle_claim(mut store, make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 32, 0))
+    assert(c3.ok and c3.message.contains("3/3"), "claim 3/3 should report 3/3")
+    let c4 = handle_claim(mut store, make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 48, 0))
+    assert(not c4.ok, "4th claim should fail at custom limit 3")
+
+    // Resetting Alice's custom limit reverts back to server default (1)
+    let reset_ok = handle_admin_setlimit(mut store, admin, String("uuid-alice"), String("Alice"), String("reset"))
+    assert(reset_ok.ok and reset_ok.mutated, "resetting custom limit should succeed")
+    assert(store.effective_limit(String("uuid-alice")) == 1, "limit should revert to default 1")
+
+    // Permission tier (e.g. chunkclaim.limit.16) grants higher quota without custom override
+    let tiered_ctx = CommandContext {
+        sender_uuid: String("uuid-charlie"),
+        sender_name: String("Charlie"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 64,
+        block_z: 0,
+        now: 1700000000,
+        permission_tier_limit: 16,
+    }
+    let tier_claim = handle_claim(mut store, tiered_ctx)
+    assert(tier_claim.ok and tier_claim.message.contains("1/16"), "permission tier should report 1/16")
+
+    // Unlimited permission bypasses quota completely
+    let unlimited_ctx = CommandContext {
+        sender_uuid: String("uuid-dave"),
+        sender_name: String("Dave"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 80,
+        block_z: 0,
+        now: 1700000000,
+        has_unlimited_quota: true,
+    }
+    let u1 = handle_claim(mut store, unlimited_ctx)
+    assert(u1.ok and u1.message.contains("unlimited"), "unlimited quota should report unlimited")
+    let u2 = handle_claim(mut store, CommandContext {
+        sender_uuid: String("uuid-dave"),
+        sender_name: String("Dave"),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 96,
+        block_z: 0,
+        now: 1700000000,
+        has_unlimited_quota: true,
+    })
+    assert(u2.ok, "unlimited player should claim beyond default limit 1")
 }

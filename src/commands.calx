@@ -24,6 +24,8 @@ pub struct CommandContext {
     pub block_z: i32
     pub now: i64
     pub lang: Lang = Lang.En
+    pub has_unlimited_quota: bool = false
+    pub permission_tier_limit: usize = 0
 }
 
 pub struct CommandResponse {
@@ -68,18 +70,26 @@ fn format_chunk(pos: ChunkPos) -> String {
     return "({pos.chunk_x}, {pos.chunk_z}) [{dim}]"
 }
 
+fn format_limit(store: ClaimStore, ctx: CommandContext) -> String {
+    if ctx.has_unlimited_quota {
+        return String("unlimited")
+    }
+    let limit = store.effective_limit(ctx.sender_uuid, ctx.permission_tier_limit)
+    return "{limit}"
+}
+
 // /claim - claims the player's current chunk
 pub fn handle_claim(store: mut ClaimStore, ctx: CommandContext) -> CommandResponse {
     let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
 
-    match store.claim(ctx.sender_uuid, pos, ctx.now) {
+    match store.claim(ctx.sender_uuid, pos, ctx.now, ctx.has_unlimited_quota, ctx.permission_tier_limit) {
         ok => {
             store.remember_name(ctx.sender_uuid, ctx.sender_name)
             let count = store.owner_chunk_count(ctx.sender_uuid)
-            let limit = store.max_chunks_per_player
+            let limit = format_limit(store, ctx)
             let label = format_chunk(pos)
             return CommandResponse.success(
-                tr3(ctx.lang, MsgKey.ClaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", "{limit}"),
+                tr3(ctx.lang, MsgKey.ClaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", limit),
                 true,
             )
         },
@@ -107,10 +117,10 @@ pub fn handle_unclaim(store: mut ClaimStore, ctx: CommandContext) -> CommandResp
     match store.unclaim(ctx.sender_uuid, pos) {
         ok => {
             let count = store.owner_chunk_count(ctx.sender_uuid)
-            let limit = store.max_chunks_per_player
+            let limit = format_limit(store, ctx)
             let label = format_chunk(pos)
             return CommandResponse.success(
-                tr3(ctx.lang, MsgKey.UnclaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", "{limit}"),
+                tr3(ctx.lang, MsgKey.UnclaimSuccess, "%chunk%", label, "%count%", "{count}", "%limit%", limit),
                 true,
             )
         },
@@ -161,9 +171,57 @@ pub fn handle_unclaim_all_confirm(
         return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimAllEmpty))
     }
 
-    let limit = store.max_chunks_per_player
+    let limit = format_limit(store, ctx)
     return CommandResponse.success(
-        tr2(ctx.lang, MsgKey.UnclaimAllSuccess, "%count%", "{released}", "%limit%", "{limit}"),
+        tr2(ctx.lang, MsgKey.UnclaimAllSuccess, "%count%", "{released}", "%limit%", limit),
+        true,
+    )
+}
+
+// /claim admin setlimit <player> <n|reset> — sets or resets a custom chunk quota for a player
+pub fn handle_admin_setlimit(
+    store: mut ClaimStore,
+    ctx: CommandContext,
+    target_uuid: String,
+    target_name: String,
+    value_str: String,
+) -> CommandResponse {
+    if not ctx.is_admin {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.AdminSetLimitNoPerm))
+    }
+
+    let trimmed = value_str.trim()
+    if trimmed.is_empty() {
+        return CommandResponse.error(tr(ctx.lang, MsgKey.AdminSetLimitUsage))
+    }
+
+    if trimmed.to_lower_root() == "reset" {
+        if store.clear_custom_limit(target_uuid) {
+            return CommandResponse.success(
+                tr1(ctx.lang, MsgKey.AdminSetLimitReset, "%player%", target_name.copy()),
+                true,
+            )
+        }
+        return CommandResponse.error(
+            tr1(ctx.lang, MsgKey.AdminSetLimitNotSet, "%player%", target_name.copy()),
+        )
+    }
+
+    let parsed = i64.parse(trimmed) else {
+        return CommandResponse.error(
+            tr1(ctx.lang, MsgKey.AdminSetLimitInvalid, "%value%", value_str.copy()),
+        )
+    }
+    if parsed < 0 {
+        return CommandResponse.error(
+            tr1(ctx.lang, MsgKey.AdminSetLimitInvalid, "%value%", value_str.copy()),
+        )
+    }
+
+    store.remember_name(target_uuid, target_name)
+    store.set_custom_limit(target_uuid, usize.wrap(parsed))
+    return CommandResponse.success(
+        tr2(ctx.lang, MsgKey.AdminSetLimitSuccess, "%player%", target_name.copy(), "%limit%", "{parsed}"),
         true,
     )
 }
@@ -507,16 +565,16 @@ pub fn handle_claim_flag(
 pub fn handle_claim_list(store: ClaimStore, ctx: CommandContext) -> CommandResponse {
     let chunks = store.get_owner_chunks(ctx.sender_uuid)
     let count = chunks.len()
-    let limit = store.max_chunks_per_player
+    let limit = format_limit(store, ctx)
 
     if count == 0 {
         return CommandResponse.success(
-            tr1(ctx.lang, MsgKey.ClaimListEmpty, "%limit%", "{limit}"),
+            tr1(ctx.lang, MsgKey.ClaimListEmpty, "%limit%", limit),
             false,
         )
     }
 
-    var out = tr2(ctx.lang, MsgKey.ClaimListHeader, "%count%", "{count}", "%limit%", "{limit}")
+    var out = tr2(ctx.lang, MsgKey.ClaimListHeader, "%count%", "{count}", "%limit%", limit)
     for pos in chunks {
         let label = format_chunk(pos)
         out.push_str("\n- {label}")

@@ -82,6 +82,10 @@ pub fn serialize_store(store: ClaimStore) -> String {
         }
     }
 
+    for (uuid, custom_limit) in store.custom_limits {
+        out.push_str("LIMIT|{uuid}|{custom_limit}\n")
+    }
+
     for (owner_uuid, trusted_map) in store.trusted_by_owner {
         if trusted_map.len() > 0 {
             let trusted_csv = join_trusted(trusted_map)
@@ -164,6 +168,28 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
             if no_expire {
                 store.no_expire_owners.insert(uuid)
             }
+        } else if kind == "LIMIT" {
+            if parts.len() != 3 {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("LIMIT record must have 3 fields"),
+                }
+            }
+
+            let uuid = parts[1].copy()
+            let parsed_limit = i64.parse(parts[2]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid custom limit"),
+                }
+            }
+            if parsed_limit < 0 {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("custom limit cannot be negative"),
+                }
+            }
+            store.set_custom_limit(uuid, usize.wrap(parsed_limit))
         } else if kind == "TRUST" {
             if parts.len() != 3 {
                 fail CodecError.CorruptLine {

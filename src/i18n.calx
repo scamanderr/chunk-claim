@@ -23,6 +23,12 @@ pub enum MsgKey {
     UnclaimUsage
     AdminUnclaimNoPerm
     AdminUnclaimSuccess
+    AdminSetLimitNoPerm
+    AdminSetLimitUsage
+    AdminSetLimitInvalid
+    AdminSetLimitSuccess
+    AdminSetLimitReset
+    AdminSetLimitNotSet
     TrustSuccess
     TrustSelfError
     TrustAlreadyTrusted
@@ -125,6 +131,12 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.UnclaimUsage => "Usage: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "You do not have permission to use admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Administratively unclaimed chunk %chunk%.",
+        MsgKey.AdminSetLimitNoPerm => "You do not have permission to use admin setlimit.",
+        MsgKey.AdminSetLimitUsage => "Usage: /claim admin setlimit <player> <limit|reset>",
+        MsgKey.AdminSetLimitInvalid => "Invalid chunk limit '%value%'. Provide a non-negative integer or 'reset'.",
+        MsgKey.AdminSetLimitSuccess => "Set chunk limit for %player% to %limit%.",
+        MsgKey.AdminSetLimitReset => "Reset custom chunk limit for %player% back to default.",
+        MsgKey.AdminSetLimitNotSet => "%player% does not have a custom chunk limit set.",
         MsgKey.TrustSuccess => "Trusted %player% (%role%) in all of your claimed chunks.",
         MsgKey.TrustSelfError => "You cannot trust yourself.",
         MsgKey.TrustAlreadyTrusted => "%player% already has %role% trust.",
@@ -148,7 +160,7 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.ClaimListEmpty => "You have no claimed chunks (0/%limit%).",
         MsgKey.ClaimListHeader => "Your claimed chunks (%count%/%limit%):",
         MsgKey.ClaimUsage => "Usage: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
-        MsgKey.ClaimAdminUsage => "Usage: /claim admin unclaim",
+        MsgKey.ClaimAdminUsage => "Usage: /claim admin <unclaim|setlimit <player> <limit|reset>>",
         MsgKey.ClaimFlagSet => "Set flag '%flag%' to %state% for chunk %chunk%.",
         MsgKey.ClaimFlagList => "Flags for chunk %chunk%: %flags%",
         MsgKey.ClaimFlagInvalid => "Unknown flag '%flag%'. Valid flags: pvp, explosions, fire_spread, mob_griefing, public_interact.",
@@ -193,6 +205,12 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.UnclaimUsage => "Uso: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "Você não tem permissão para usar admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
+        MsgKey.AdminSetLimitNoPerm => "Você não tem permissão para usar admin setlimit.",
+        MsgKey.AdminSetLimitUsage => "Uso: /claim admin setlimit <jogador> <limite|reset>",
+        MsgKey.AdminSetLimitInvalid => "Limite de chunks inválido '%value%'. Informe um número inteiro não negativo ou 'reset'.",
+        MsgKey.AdminSetLimitSuccess => "Limite de chunks de %player% definido para %limit%.",
+        MsgKey.AdminSetLimitReset => "Limite personalizado de %player% restaurado para o padrão.",
+        MsgKey.AdminSetLimitNotSet => "%player% não possui um limite personalizado definido.",
         MsgKey.TrustSuccess => "%player% agora tem permissão (%role%) em todos os seus chunks.",
         MsgKey.TrustSelfError => "Você não pode adicionar a si mesmo na lista de confiança.",
         MsgKey.TrustAlreadyTrusted => "%player% já possui permissão %role%.",
@@ -216,7 +234,7 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.ClaimListEmpty => "Você não possui chunks reivindicados (0/%limit%).",
         MsgKey.ClaimListHeader => "Seus chunks reivindicados (%count%/%limit%):",
         MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
-        MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.ClaimAdminUsage => "Uso: /claim admin <unclaim|setlimit <jogador> <limite|reset>>",
         MsgKey.ClaimFlagSet => "Flag '%flag%' definida como %state% para o chunk %chunk%.",
         MsgKey.ClaimFlagList => "Flags do chunk %chunk%: %flags%",
         MsgKey.ClaimFlagInvalid => "Flag desconhecida '%flag%'. Flags válidas: pvp, explosions, fire_spread, mob_griefing, public_interact.",
@@ -261,6 +279,12 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.UnclaimUsage => "Uso: /unclaim [all [confirm]]",
         MsgKey.AdminUnclaimNoPerm => "No tienes permiso para usar admin unclaim.",
         MsgKey.AdminUnclaimSuccess => "Chunk %chunk% liberado administrativamente.",
+        MsgKey.AdminSetLimitNoPerm => "No tienes permiso para usar admin setlimit.",
+        MsgKey.AdminSetLimitUsage => "Uso: /claim admin setlimit <jugador> <límite|reset>",
+        MsgKey.AdminSetLimitInvalid => "Límite de chunks inválido '%value%'. Indica un entero no negativo o 'reset'.",
+        MsgKey.AdminSetLimitSuccess => "Límite de chunks de %player% establecido en %limit%.",
+        MsgKey.AdminSetLimitReset => "Límite personalizado de %player% restablecido al valor predeterminado.",
+        MsgKey.AdminSetLimitNotSet => "%player% no tiene un límite personalizado establecido.",
         MsgKey.TrustSuccess => "Has dado permiso (%role%) a %player% en todos tus chunks.",
         MsgKey.TrustSelfError => "No puedes darte permiso a ti mismo.",
         MsgKey.TrustAlreadyTrusted => "%player% ya tiene permiso %role%.",
@@ -284,7 +308,7 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.ClaimListEmpty => "No tienes chunks reclamados (0/%limit%).",
         MsgKey.ClaimListHeader => "Tus chunks reclamados (%count%/%limit%):",
         MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
-        MsgKey.ClaimAdminUsage => "Uso: /claim admin unclaim",
+        MsgKey.ClaimAdminUsage => "Uso: /claim admin <unclaim|setlimit <jugador> <límite|reset>>",
         MsgKey.ClaimFlagSet => "Bandera '%flag%' establecida en %state% para el chunk %chunk%.",
         MsgKey.ClaimFlagList => "Banderas del chunk %chunk%: %flags%",
         MsgKey.ClaimFlagInvalid => "Bandera desconocida '%flag%'. Banderas válidas: pvp, explosions, fire_spread, mob_griefing, public_interact.",
@@ -384,6 +408,12 @@ pub fn all_msg_keys() -> List<MsgKey> {
         MsgKey.UnclaimUsage,
         MsgKey.AdminUnclaimNoPerm,
         MsgKey.AdminUnclaimSuccess,
+        MsgKey.AdminSetLimitNoPerm,
+        MsgKey.AdminSetLimitUsage,
+        MsgKey.AdminSetLimitInvalid,
+        MsgKey.AdminSetLimitSuccess,
+        MsgKey.AdminSetLimitReset,
+        MsgKey.AdminSetLimitNotSet,
         MsgKey.TrustSuccess,
         MsgKey.TrustSelfError,
         MsgKey.TrustAlreadyTrusted,
@@ -446,6 +476,10 @@ pub fn required_placeholders(key: MsgKey) -> List<str> {
         MsgKey.UnclaimAllConfirmPrompt => ["%count%"],
         MsgKey.UnclaimAllSuccess => ["%count%", "%limit%"],
         MsgKey.AdminUnclaimSuccess => ["%chunk%"],
+        MsgKey.AdminSetLimitInvalid => ["%value%"],
+        MsgKey.AdminSetLimitSuccess => ["%player%", "%limit%"],
+        MsgKey.AdminSetLimitReset => ["%player%"],
+        MsgKey.AdminSetLimitNotSet => ["%player%"],
         MsgKey.TrustSuccess => ["%player%", "%role%"],
         MsgKey.TrustAlreadyTrusted => ["%player%", "%role%"],
         MsgKey.TrustInvalidRole => ["%role%"],

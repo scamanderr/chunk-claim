@@ -16,6 +16,7 @@ import commands.{
     handle_claim,
     handle_unclaim,
     handle_admin_unclaim,
+    handle_admin_setlimit,
     handle_trust,
     handle_untrust,
     handle_claim_trust,
@@ -119,6 +120,17 @@ impl ChunkClaimPlugin {
 
     pub fn cmd_admin_unclaim(mut self, ctx: CommandContext) -> CommandResponse ! PersistenceError {
         let res = handle_admin_unclaim(mut self.store, ctx)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_admin_setlimit(
+        mut self,
+        ctx: CommandContext,
+        target_uuid: String,
+        target_name: String,
+        value_str: String,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_admin_setlimit(mut self.store, ctx, target_uuid, target_name, value_str)
         return try self.persist_if_mutated(res)
     }
 
