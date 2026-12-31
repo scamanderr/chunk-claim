@@ -159,7 +159,6 @@ pub struct ChunkClaim {
     on_player_respawn_ev: OnPlayerRespawnEv
     on_player_join_ev: OnPlayerJoinEv
     on_player_quit_ev: OnPlayerQuitEv
-    on_server_started_ev: OnServerStartedEv
 }
 
 @config
@@ -1628,18 +1627,6 @@ pub fn on_player_join_ev(ctx: RegionCtx, e: Event) ! AbiError {
 pub fn on_player_quit_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let p = e.player("player") else return
     try track_player_activity(ctx, p)
-}
-
-@on("server_started", priority: Priority.Observe)
-pub fn on_server_started_ev(ctx: GlobalCtx, _e: Event) ! AbiError {
-    let cfg = try Config.get(ctx)
-    let limit = if cfg.max_chunks_per_player <= 0 {
-        DEFAULT_MAX_CHUNKS
-    } else {
-        usize.wrap(cfg.max_chunks_per_player)
-    }
-    let store = try load_claim_store_global(ctx, limit)
-    try sync_world_guards_global(ctx, store)
 }
 
 // Periodic global sweep (1-minute heartbeat) checking whether inactive claims should expire
