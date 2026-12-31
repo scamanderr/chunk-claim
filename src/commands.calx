@@ -78,6 +78,14 @@ fn format_limit(store: ClaimStore, ctx: CommandContext) -> String {
     return "{limit}"
 }
 
+fn localized_role(lang: Lang, role: TrustRole) -> String {
+    return match role {
+        TrustRole.Access => tr(lang, MsgKey.RoleAccess),
+        TrustRole.Container => tr(lang, MsgKey.RoleContainer),
+        TrustRole.Build => tr(lang, MsgKey.RoleBuild),
+    }
+}
+
 // /claim - claims the player's current chunk
 pub fn handle_claim(store: mut ClaimStore, ctx: CommandContext) -> CommandResponse {
     let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
@@ -255,7 +263,7 @@ pub fn handle_trust(
     target_name: String,
     role: TrustRole = TrustRole.Build,
 ) -> CommandResponse {
-    let role_str = String(role.as_str())
+    let role_str = localized_role(ctx.lang, role)
     match store.trust(ctx.sender_uuid, target_uuid, role) {
         ok => {
             store.remember_name(ctx.sender_uuid, ctx.sender_name)
@@ -290,7 +298,7 @@ pub fn handle_claim_trust(
     role: TrustRole = TrustRole.Build,
 ) -> CommandResponse {
     let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
-    let role_str = String(role.as_str())
+    let role_str = localized_role(ctx.lang, role)
     match store.trust_chunk(ctx.sender_uuid, pos, target_uuid, role) {
         ok => {
             store.remember_name(ctx.sender_uuid, ctx.sender_name)
@@ -408,7 +416,7 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
                     joined.push_str(", ")
                 }
                 let name = store.display_name(uuid)
-                let role_name = role.as_str()
+                let role_name = localized_role(ctx.lang, role)
                 joined.push_str("{name} ({role_name})")
                 first = false
             }
@@ -417,7 +425,7 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
                     joined.push_str(", ")
                 }
                 let name = store.display_name(uuid)
-                let role_name = role.as_str()
+                let role_name = localized_role(ctx.lang, role)
                 joined.push_str("{name} ({role_name} [chunk])")
                 first = false
             }
@@ -440,7 +448,7 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
                 "%owner%",
                 owner_display,
                 "%role%",
-                String(role.as_str()),
+                localized_role(ctx.lang, role),
             ),
             false,
         )

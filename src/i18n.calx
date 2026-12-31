@@ -49,6 +49,9 @@ pub enum MsgKey {
     ClaimInfoTrusted
     ClaimInfoOutsider
     ClaimInfoNone
+    RoleAccess
+    RoleContainer
+    RoleBuild
     ClaimListEmpty
     ClaimListHeader
     ClaimUsage
@@ -157,6 +160,9 @@ fn template_en(key: MsgKey) -> str {
         MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Owner: %owner% | Access: %role%",
         MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Owner: %owner%",
         MsgKey.ClaimInfoNone => "none",
+        MsgKey.RoleAccess => "access",
+        MsgKey.RoleContainer => "container",
+        MsgKey.RoleBuild => "build",
         MsgKey.ClaimListEmpty => "You have no claimed chunks (0/%limit%).",
         MsgKey.ClaimListHeader => "Your claimed chunks (%count%/%limit%):",
         MsgKey.ClaimUsage => "Usage: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
@@ -231,6 +237,9 @@ fn template_pt(key: MsgKey) -> str {
         MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Dono: %owner% | Acesso: %role%",
         MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Dono: %owner%",
         MsgKey.ClaimInfoNone => "nenhum",
+        MsgKey.RoleAccess => "acesso",
+        MsgKey.RoleContainer => "containers",
+        MsgKey.RoleBuild => "construção",
         MsgKey.ClaimListEmpty => "Você não possui chunks reivindicados (0/%limit%).",
         MsgKey.ClaimListHeader => "Seus chunks reivindicados (%count%/%limit%):",
         MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
@@ -305,6 +314,9 @@ fn template_es(key: MsgKey) -> str {
         MsgKey.ClaimInfoTrusted => "Chunk %chunk% | Dueño: %owner% | Acceso: %role%",
         MsgKey.ClaimInfoOutsider => "Chunk %chunk% | Dueño: %owner%",
         MsgKey.ClaimInfoNone => "ninguno",
+        MsgKey.RoleAccess => "acceso",
+        MsgKey.RoleContainer => "contenedores",
+        MsgKey.RoleBuild => "construcción",
         MsgKey.ClaimListEmpty => "No tienes chunks reclamados (0/%limit%).",
         MsgKey.ClaimListHeader => "Tus chunks reclamados (%count%/%limit%):",
         MsgKey.ClaimUsage => "Uso: /claim [info|list|show|map|trust|untrust|flag|admin unclaim]",
@@ -434,6 +446,9 @@ pub fn all_msg_keys() -> List<MsgKey> {
         MsgKey.ClaimInfoTrusted,
         MsgKey.ClaimInfoOutsider,
         MsgKey.ClaimInfoNone,
+        MsgKey.RoleAccess,
+        MsgKey.RoleContainer,
+        MsgKey.RoleBuild,
         MsgKey.ClaimListEmpty,
         MsgKey.ClaimListHeader,
         MsgKey.ClaimUsage,
