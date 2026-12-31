@@ -21,6 +21,7 @@ import chunkclaim.events.{
     on_piston_move,
     on_fluid_flow,
     on_entity_damage,
+    on_entity_interact,
     on_pvp_damage,
     on_fire_spread,
     on_mob_grief,
@@ -489,6 +490,41 @@ fn test_granular_roles_enforce_interact_vs_container_vs_build_events() ! ClaimEr
         now_ms: 1400,
     })
     assert(damage_container.cancelled, "container role must block harming passive mobs")
+
+    // Storage vehicle entities (chest minecart, chest boat/raft) are allowed for Container role,
+    // while display entities (item frames, armor stands) still require Build role
+    let cart_container = on_entity_interact(store, mut cooldowns, entities, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:chest_minecart"),
+        now_ms: 1500,
+    })
+    assert(not cart_container.cancelled, "container role must allow opening chest minecarts")
+
+    let boat_container = on_entity_interact(store, mut cooldowns, entities, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:oak_chest_boat"),
+        now_ms: 1600,
+    })
+    assert(not boat_container.cancelled, "container role must allow opening chest boats")
+
+    let frame_container = on_entity_interact(store, mut cooldowns, entities, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:item_frame"),
+        now_ms: 1700,
+    })
+    assert(frame_container.cancelled, "container role must still block interacting with item frames")
 }
 
 @test

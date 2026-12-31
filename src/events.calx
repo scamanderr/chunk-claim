@@ -555,6 +555,49 @@ impl ProtectedEntityRegistry {
 
         return false
     }
+
+    // Returns true for storage vehicle entities (chest/hopper/furnace minecarts, chest boats/rafts)
+    pub fn is_container_entity(entity_id: String) -> bool {
+        let normalized = entity_id.trim_prefix("minecraft:")
+        if normalized == "chest_minecart" or normalized == "hopper_minecart" or normalized == "furnace_minecart" {
+            return true
+        }
+        return normalized.ends_with("_chest_boat") or normalized.ends_with("_chest_raft")
+    }
+
+    // Classifies the minimum ActionKind required to interact with an entity (right-click)
+    pub fn interact_required_action(self, entity_id: String) -> ActionKind? {
+        if ProtectedEntityRegistry.is_container_entity(entity_id) {
+            return some(ActionKind.Container)
+        }
+        if self.is_protected(entity_id) {
+            return some(ActionKind.Build)
+        }
+        return none
+    }
+}
+
+// Handles PlayerInteractEntity events: storage vehicles require Container role,
+// while display entities and passive mobs require Build role.
+pub fn on_entity_interact(
+    store: ClaimStore,
+    cooldowns: mut DenyCooldownTracker,
+    registry: ProtectedEntityRegistry,
+    ev: InteractEvent,
+) -> EventDecision {
+    let required = registry.interact_required_action(ev.target_id) else return EventDecision.allow()
+
+    let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
+    if can_perform(store, ev.player_uuid, ev.is_admin, pos, required) {
+        return EventDecision.allow()
+    }
+
+    return deny_with_cooldown(
+        mut cooldowns,
+        ev.player_uuid,
+        ev.now_ms,
+        tr(ev.lang, MsgKey.DenyEntityInteract),
+    )
 }
 
 pub struct EntityDamageEvent {

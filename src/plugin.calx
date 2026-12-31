@@ -73,7 +73,7 @@ import borders.{
 }
 import map.{render_chunk_map, yaw_to_cardinal}
 import i18n.{Lang, MsgKey, resolve_lang, tr, tr1, tr3}
-import permissions.{can_border_affect, can_interact}
+import permissions.{can_border_affect, can_interact, can_perform}
 import codec.{deserialize_store, serialize_store}
 import commands.{
     CommandContext,
@@ -1113,16 +1113,14 @@ pub fn on_interact_entity_ev(ctx: RegionCtx, e: Event) ! AbiError {
     let snap = try ctx.entity_snapshot(entity)
     let entity_id = try ctx.id_name(RegistryEntry { raw: snap.kind })
     let registry = ProtectedEntityRegistry.default()
-    if not registry.is_protected(entity_id) {
-        return
-    }
+    let required = registry.interact_required_action(entity_id) else return
 
     let world = try ctx.entity_world(entity)
     let dim = try world_dimension_id(ctx, world)
     let pos = block_to_chunk(dim, floor_coord(snap.x), floor_coord(snap.z))
     let store = try load_claim_store(ctx)
 
-    if not can_interact(store, uuid_to_string(try ctx.player_uuid(p)), try is_admin(ctx, p), pos) {
+    if not can_perform(store, uuid_to_string(try ctx.player_uuid(p)), try is_admin(ctx, p), pos, required) {
         try Event.cancel(ctx, true)
         try notify_denied(ctx, p, tr(player_lang(ctx, p), MsgKey.DenyEntityInteract))
     }
