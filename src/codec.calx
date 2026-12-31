@@ -60,9 +60,9 @@ fn parse_bool_flag(s: String) -> bool? {
     return none
 }
 
-// Serializes the full ClaimStore into a deterministic, versioned line-based text format
+// Serializes the full ClaimStore into a deterministic, versioned line-based text format (v2)
 pub fn serialize_store(store: ClaimStore) -> String {
-    var out = String("# chunkclaim v1\n")
+    var out = String("# chunkclaim v2\n")
 
     for (uuid, name) in store.names_by_uuid {
         if not name.is_empty() {

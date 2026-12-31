@@ -1,7 +1,7 @@
 import std.fs.{temp_dir, remove_dir_all, FsError}
-import chunkclaim.types.{ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END, DEFAULT_MAX_CHUNKS}
+import chunkclaim.types.{ActionKind, ChunkPos, ClaimFlag, DIM_OVERWORLD, DIM_NETHER, DIM_END, DEFAULT_MAX_CHUNKS, TrustRole}
 import chunkclaim.store.{ClaimStore, ClaimError}
-import chunkclaim.permissions.{can_interact}
+import chunkclaim.permissions.{can_interact, can_perform, can_pvp, can_fire_spread, can_explosion_break}
 import chunkclaim.persistence.{
     PersistenceError,
     serialize_store,
@@ -116,4 +116,95 @@ fn test_corrupt_line_returns_error() {
         },
     }
     assert(failed, "corrupt payload must fail")
+}
+
+@test
+fn test_v2_schema_roundtrip_roles_flags_seen_and_limits() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let charlie = String("uuid-charlie")
+    let pos1 = ChunkPos.new(DIM_OVERWORLD, -4, 3)
+    let pos2 = ChunkPos.new(DIM_NETHER, 1, -2)
+
+    try store.claim(alice, pos1, 1700000100000)
+    try store.claim(alice, pos2, 1700000200000)
+    store.record_player_seen(alice, String("Alice"), 1700000500000, true)
+    store.record_player_seen(bob, String("Bob"), 1700000400000, false)
+    store.set_custom_limit(alice, 25)
+
+    match store.trust(alice, bob, TrustRole.Access) {
+        ok => {},
+        err(_) => panic("global access trust should succeed"),
+    }
+    match store.trust_chunk(alice, pos1, bob, TrustRole.Container) {
+        ok => {},
+        err(_) => panic("chunk container override should succeed"),
+    }
+    match store.trust_chunk(alice, pos2, charlie, TrustRole.Build) {
+        ok => {},
+        err(_) => panic("chunk build override should succeed"),
+    }
+    match store.set_flag(alice, false, pos1, ClaimFlag.Pvp, true) {
+        ok => {},
+        err(_) => panic("set pvp flag should succeed"),
+    }
+    match store.set_flag(alice, false, pos1, ClaimFlag.PublicInteract, true) {
+        ok => {},
+        err(_) => panic("set public_interact flag should succeed"),
+    }
+    match store.set_flag(alice, false, pos2, ClaimFlag.FireSpread, true) {
+        ok => {},
+        err(_) => panic("set fire_spread flag should succeed"),
+    }
+
+    let encoded = serialize_store(store)
+    assert(encoded.starts_with("# chunkclaim v2\n"), "serialized store must use v2 header")
+
+    let reloaded = match deserialize_store(encoded, DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("deserializing v2 payload must succeed"),
+    }
+
+    // Verify roles and per-chunk overrides
+    assert(can_perform(reloaded, bob, false, pos1, ActionKind.Container), "pos1 chunk override must keep Container role")
+    assert(not can_perform(reloaded, bob, false, pos1, ActionKind.Build), "pos1 chunk override must not grant Build")
+    assert(can_perform(reloaded, bob, false, pos2, ActionKind.Interact), "pos2 must keep global Access role")
+    assert(not can_perform(reloaded, bob, false, pos2, ActionKind.Container), "pos2 must not grant Container")
+    assert(can_perform(reloaded, charlie, false, pos2, ActionKind.Build), "pos2 must keep charlie chunk Build override")
+
+    // Verify per-chunk flags
+    assert(can_pvp(reloaded, pos1), "pos1 must keep pvp=on")
+    assert(not can_pvp(reloaded, pos2), "pos2 must keep pvp=off")
+    assert(can_perform(reloaded, String("uuid-stranger"), false, pos1, ActionKind.Interact), "pos1 must keep public_interact=on")
+    assert(can_fire_spread(reloaded, pos2), "pos2 must keep fire_spread=on")
+    assert(not can_explosion_break(reloaded, pos1), "pos1 must keep explosions=off")
+
+    // Verify SEEN timestamps, no_expire, and custom LIMIT
+    assert(reloaded.get_last_seen(alice) == some(1700000500000), "alice last_seen_ms must persist")
+    assert(reloaded.is_no_expire(alice), "alice no_expire exemption must persist")
+    assert(reloaded.get_last_seen(bob) == some(1700000400000), "bob last_seen_ms must persist")
+    assert(not reloaded.is_no_expire(bob), "bob must not be marked no_expire")
+    assert(reloaded.get_custom_limit(alice) == some(25), "alice custom limit must persist")
+}
+
+@test
+fn test_v1_to_v2_automatic_migration() {
+    let legacy_v1 = String("# chunkclaim v1\nNAME|uuid-alice|Alice\nNAME|uuid-bob|Bob\nTRUST|uuid-alice|uuid-bob\nCLAIM|0|-1|2|uuid-alice|1700000001|uuid-bob\n")
+
+    let migrated = match deserialize_store(legacy_v1, DEFAULT_MAX_CHUNKS) {
+        ok(s) => s,
+        err(_) => panic("loading legacy v1 payload must succeed seamlessly"),
+    }
+
+    let pos = ChunkPos.new(DIM_OVERWORLD, -1, 2)
+    assert(migrated.owner_chunk_count(String("uuid-alice")) == 1, "legacy claim must load")
+    assert(migrated.display_name(String("uuid-alice")) == "Alice", "legacy display name must load")
+    assert(can_perform(migrated, String("uuid-bob"), false, pos, ActionKind.Build), "legacy trust must migrate to Build role")
+    assert(not can_pvp(migrated, pos), "migrated claim must default pvp flag to off")
+    assert(not can_fire_spread(migrated, pos), "migrated claim must default fire_spread flag to off")
+
+    let upgraded = serialize_store(migrated)
+    assert(upgraded.starts_with("# chunkclaim v2\n"), "re-saving migrated store must emit v2 header")
+    assert(upgraded.contains("uuid-bob=build"), "re-saved trust must include explicit build role")
 }

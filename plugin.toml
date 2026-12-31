@@ -1,6 +1,6 @@
 id = "chunkclaim"
 name = "Chunk Claim"
-version = "0.2.0"
+version = "0.3.0"
 api_version = "1.20"
 capabilities = ["commands", "events", "persistence", "providers"]
 
@@ -13,11 +13,11 @@ source = "https://github.com/scamanderr/chunk-claim"
 issues = "https://github.com/scamanderr/chunk-claim/issues"
 license = "MIT"
 notes = """
-- Added particle chunk borders (/claim show) with color-coded ownership and optional 5-second auto-display after /claim.
-- Added color-coded ASCII chunk minimap (/claim map) with cardinal compass, configurable radius, and nearby owner legend.
-- Added automatic client localization (English, Portuguese, and Spanish) with configurable default_language fallback.
-- Added bulk unclaim (/unclaim all) with 15-second two-step confirmation (/unclaim all confirm).
-- Updated compatibility to Calcite 1.0.2 (Minecraft 26.4.1, protocol 779).
+- Added granular trust roles (/trust <player> [access|container|build]) and per-chunk trust overrides (/claim trust, /claim untrust).
+- Added per-chunk protection flags (/claim flag <pvp|explosions|fire_spread|mob_griefing|public_interact> <on|off>) with configurable allowed_flags allowlist.
+- Added automatic inactive claim expiration (expire_after_days, expire_check_interval_minutes, chunkclaim.noexpire) with periodic @every sweep and console logging.
+- Added dynamic quota tiers (chunkclaim.unlimited, chunkclaim.limit.<n> via quota_tiers) and /claim admin setlimit <player> <limit|reset>.
+- Upgraded persistence to schema v2 with seamless automatic migration from v1.
 """
 description_file = "assets/description.md"
 translations_file = "assets/translations.json"
@@ -25,13 +25,17 @@ commands = [
   "/claim",
   "/unclaim",
   "/unclaim all",
-  "/trust <player>",
+  "/trust <player> [access|container|build]",
   "/untrust <player>",
   "/claim info",
   "/claim list",
   "/claim show",
   "/claim map",
+  "/claim trust <player> [access|container|build]",
+  "/claim untrust <player>",
+  "/claim flag <flag> <on|off>",
   "/claim admin unclaim",
+  "/claim admin setlimit <player> <limit|reset>",
 ]
 
 [[directory.compatibility]]
