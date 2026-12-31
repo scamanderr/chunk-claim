@@ -46,10 +46,65 @@ impl ChunkPos {
     }
 }
 
+// Granular trust roles controlling what trusted players can do in a claim
+pub enum TrustRole {
+    Access
+    Container
+    Build
+}
+
+// Categorized in-game actions evaluated by permissions.calx in O(1)
+pub enum ActionKind {
+    Build
+    Container
+    Interact
+    EntityDamage
+}
+
+impl TrustRole {
+    pub fn parse(text: String) -> TrustRole? {
+        let normalized = text.to_lower_root().trim()
+        if normalized == "access" {
+            return some(TrustRole.Access)
+        }
+        if normalized == "container" {
+            return some(TrustRole.Container)
+        }
+        if normalized == "build" or normalized == "builder" {
+            return some(TrustRole.Build)
+        }
+        return none
+    }
+
+    pub fn as_str(self) -> str {
+        return match self {
+            TrustRole.Access => "access",
+            TrustRole.Container => "container",
+            TrustRole.Build => "build",
+        }
+    }
+
+    pub fn allows(self, action: ActionKind) -> bool {
+        return match self {
+            TrustRole.Access => match action {
+                ActionKind.Interact => true,
+                _ => false,
+            },
+            TrustRole.Container => match action {
+                ActionKind.Interact => true,
+                ActionKind.Container => true,
+                _ => false,
+            },
+            TrustRole.Build => true,
+        }
+    }
+}
+
 // Protection metadata for a claimed chunk
 pub struct Claim {
     pub owner_uuid: String
-    pub trusted: Set<String>
+    pub trusted: Map<String, TrustRole>
+    pub chunk_trusted: Map<String, TrustRole>
     pub created_at: i64
 }
 
@@ -57,21 +112,38 @@ impl Claim {
     pub fn new(owner_uuid: own String, created_at: i64) -> Claim {
         return Claim {
             owner_uuid: owner_uuid,
-            trusted: Set<String>(),
+            trusted: Map<String, TrustRole>(),
+            chunk_trusted: Map<String, TrustRole>(),
             created_at: created_at,
         }
     }
 
     pub fn copy(self) -> Claim {
-        var trusted_copy = Set<String>()
-        for uuid in self.trusted {
-            trusted_copy.insert(uuid.copy())
+        var trusted_copy = Map<String, TrustRole>()
+        for (uuid, role) in self.trusted {
+            trusted_copy.insert(uuid.copy(), role)
+        }
+        var chunk_trusted_copy = Map<String, TrustRole>()
+        for (uuid, role) in self.chunk_trusted {
+            chunk_trusted_copy.insert(uuid.copy(), role)
         }
         return Claim {
             owner_uuid: self.owner_uuid.copy(),
             trusted: trusted_copy,
+            chunk_trusted: chunk_trusted_copy,
             created_at: self.created_at,
         }
+    }
+
+    // Resolves the effective trust role for a player in this chunk (per-chunk override takes precedence)
+    pub fn effective_role(self, player_uuid: String) -> TrustRole? {
+        if let chunk_role = self.chunk_trusted.find(player_uuid) {
+            return some(chunk_role)
+        }
+        if let global_role = self.trusted.find(player_uuid) {
+            return some(global_role)
+        }
+        return none
     }
 }
 

@@ -1,7 +1,7 @@
 // In-memory claim indices (claims_by_chunk, chunks_by_owner, trusted_by_owner)
 // and state mutations (claim, unclaim, admin_unclaim, trust, untrust).
 
-import types.{ChunkPos, Claim, DEFAULT_MAX_CHUNKS}
+import types.{ChunkPos, Claim, DEFAULT_MAX_CHUNKS, TrustRole}
 
 pub enum ClaimError {
     AlreadyClaimed { owner_uuid: String }
@@ -17,13 +17,15 @@ pub enum TrustError {
     CannotTrustSelf
     AlreadyTrusted
     NotTrusted
+    NotClaimed
+    NotOwner { owner_uuid: String }
 }
 
 pub struct ClaimStore {
     pub max_chunks_per_player: usize
     pub claims_by_chunk: Map<ChunkPos, Claim>
     pub chunks_by_owner: Map<String, List<ChunkPos>>
-    pub trusted_by_owner: Map<String, Set<String>>
+    pub trusted_by_owner: Map<String, Map<String, TrustRole>>
     pub names_by_uuid: Map<String, String>
 }
 
@@ -33,7 +35,7 @@ impl ClaimStore {
             max_chunks_per_player: max_chunks_per_player,
             claims_by_chunk: Map<ChunkPos, Claim>(),
             chunks_by_owner: Map<String, List<ChunkPos>>(),
-            trusted_by_owner: Map<String, Set<String>>(),
+            trusted_by_owner: Map<String, Map<String, TrustRole>>(),
             names_by_uuid: Map<String, String>(),
         }
     }
@@ -82,8 +84,18 @@ impl ClaimStore {
     pub fn get_trusted(self, owner_uuid: String) -> Set<String> {
         var result = Set<String>()
         if let trusted = self.trusted_by_owner.find(owner_uuid) {
-            for uuid in trusted {
+            for (uuid, _) in trusted {
                 result.insert(uuid.copy())
+            }
+        }
+        return result
+    }
+
+    pub fn get_trusted_roles(self, owner_uuid: String) -> Map<String, TrustRole> {
+        var result = Map<String, TrustRole>()
+        if let trusted = self.trusted_by_owner.find(owner_uuid) {
+            for (uuid, role) in trusted {
+                result.insert(uuid.copy(), role)
             }
         }
         return result
@@ -132,8 +144,8 @@ impl ClaimStore {
 
         var claim = Claim.new(owner_uuid.copy(), now)
         if let owner_trusted = self.trusted_by_owner.find(owner_uuid) {
-            for trusted_uuid in owner_trusted {
-                claim.trusted.insert(trusted_uuid.copy())
+            for (trusted_uuid, role) in owner_trusted {
+                claim.trusted.insert(trusted_uuid.copy(), role)
             }
         }
 
@@ -175,51 +187,100 @@ impl ClaimStore {
         self.remove_claim_internal(pos, owner_uuid)
     }
 
-    // Grants global trust to target_uuid across all current and future chunks of owner_uuid
-    pub fn trust(mut self, owner_uuid: String, target_uuid: String) ! TrustError {
+    // Grants or updates global trust with a role across all current and future chunks of owner_uuid
+    pub fn trust(mut self, owner_uuid: String, target_uuid: String, role: TrustRole = TrustRole.Build) ! TrustError {
         if owner_uuid == target_uuid {
             fail TrustError.CannotTrustSelf
         }
 
-        var trusted_set = self.get_trusted(owner_uuid)
-        if trusted_set.contains(target_uuid) {
-            fail TrustError.AlreadyTrusted
+        var trusted_map = self.get_trusted_roles(owner_uuid)
+        if let existing_role = trusted_map.find(target_uuid) {
+            if existing_role == role {
+                fail TrustError.AlreadyTrusted
+            }
         }
 
-        trusted_set.insert(target_uuid.copy())
-        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+        trusted_map.insert(target_uuid.copy(), role)
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_map)
 
         let owner_chunks = self.get_owner_chunks(owner_uuid)
         for pos in owner_chunks {
-            self.claims_by_chunk[pos].trusted.insert(target_uuid.copy())
+            self.claims_by_chunk[pos].trusted.insert(target_uuid.copy(), role)
         }
     }
 
     // Revokes global trust from target_uuid across all chunks of owner_uuid
     pub fn untrust(mut self, owner_uuid: String, target_uuid: String) ! TrustError {
-        var trusted_set = self.get_trusted(owner_uuid)
-        if not trusted_set.contains(target_uuid) {
+        var trusted_map = self.get_trusted_roles(owner_uuid)
+        if not trusted_map.contains(target_uuid) {
             fail TrustError.NotTrusted
         }
 
-        trusted_set.remove(target_uuid)
-        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+        _ = trusted_map.remove(target_uuid)
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_map)
 
         let owner_chunks = self.get_owner_chunks(owner_uuid)
         for pos in owner_chunks {
-            self.claims_by_chunk[pos].trusted.remove(target_uuid)
+            _ = self.claims_by_chunk[pos].trusted.remove(target_uuid)
         }
+    }
+
+    // Sets a per-chunk trust role override for target_uuid in a single chunk owned by owner_uuid
+    pub fn trust_chunk(
+        mut self,
+        owner_uuid: String,
+        pos: ChunkPos,
+        target_uuid: String,
+        role: TrustRole = TrustRole.Build,
+    ) ! TrustError {
+        if owner_uuid == target_uuid {
+            fail TrustError.CannotTrustSelf
+        }
+
+        let chunk_owner = self.get_owner(pos) else fail TrustError.NotClaimed
+        if chunk_owner != owner_uuid {
+            fail TrustError.NotOwner { owner_uuid: chunk_owner }
+        }
+
+        if let existing_role = self.claims_by_chunk[pos].chunk_trusted.find(target_uuid) {
+            if existing_role == role {
+                fail TrustError.AlreadyTrusted
+            }
+        }
+
+        self.claims_by_chunk[pos].chunk_trusted.insert(target_uuid.copy(), role)
+    }
+
+    // Removes a per-chunk trust override for target_uuid in a single chunk owned by owner_uuid
+    pub fn untrust_chunk(
+        mut self,
+        owner_uuid: String,
+        pos: ChunkPos,
+        target_uuid: String,
+    ) ! TrustError {
+        let chunk_owner = self.get_owner(pos) else fail TrustError.NotClaimed
+        if chunk_owner != owner_uuid {
+            fail TrustError.NotOwner { owner_uuid: chunk_owner }
+        }
+
+        if not self.claims_by_chunk[pos].chunk_trusted.contains(target_uuid) {
+            fail TrustError.NotTrusted
+        }
+
+        _ = self.claims_by_chunk[pos].chunk_trusted.remove(target_uuid)
     }
 
     // Rebuilds all in-memory indices when loading persisted claims on server boot
     pub fn load_claim(mut self, pos: ChunkPos, claim: own Claim) {
         let owner_uuid = claim.owner_uuid.copy()
 
-        var trusted_set = self.get_trusted(owner_uuid)
-        for trusted_uuid in claim.trusted {
-            trusted_set.insert(trusted_uuid.copy())
+        var trusted_map = self.get_trusted_roles(owner_uuid)
+        for (trusted_uuid, role) in claim.trusted {
+            if not trusted_map.contains(trusted_uuid) {
+                trusted_map.insert(trusted_uuid.copy(), role)
+            }
         }
-        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_set)
+        self.trusted_by_owner.insert(owner_uuid.copy(), trusted_map)
 
         self.claims_by_chunk.insert(pos, claim)
 

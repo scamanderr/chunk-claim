@@ -1,7 +1,7 @@
 // Wires core and integration modules, loads persisted state on startup,
 // auto-saves after mutating commands, dispatches protection events, and flushes on shutdown.
 
-import types.{DEFAULT_MAX_CHUNKS}
+import types.{DEFAULT_MAX_CHUNKS, TrustRole}
 import store.{ClaimStore}
 import persistence.{
     DEFAULT_DATA_DIR,
@@ -18,6 +18,8 @@ import commands.{
     handle_admin_unclaim,
     handle_trust,
     handle_untrust,
+    handle_claim_trust,
+    handle_claim_untrust,
     handle_claim_info,
     handle_claim_list,
 }
@@ -118,8 +120,30 @@ impl ChunkClaimPlugin {
         ctx: CommandContext,
         target_uuid: String,
         target_name: String,
+        role: TrustRole = TrustRole.Build,
     ) -> CommandResponse ! PersistenceError {
-        let res = handle_trust(mut self.store, ctx, target_uuid, target_name)
+        let res = handle_trust(mut self.store, ctx, target_uuid, target_name, role)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_claim_trust(
+        mut self,
+        ctx: CommandContext,
+        target_uuid: String,
+        target_name: String,
+        role: TrustRole = TrustRole.Build,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_claim_trust(mut self.store, ctx, target_uuid, target_name, role)
+        return try self.persist_if_mutated(res)
+    }
+
+    pub fn cmd_claim_untrust(
+        mut self,
+        ctx: CommandContext,
+        target_uuid: String,
+        target_name: String,
+    ) -> CommandResponse ! PersistenceError {
+        let res = handle_claim_untrust(mut self.store, ctx, target_uuid, target_name)
         return try self.persist_if_mutated(res)
     }
 

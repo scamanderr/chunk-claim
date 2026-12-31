@@ -1,34 +1,45 @@
-import types.{ChunkPos, Claim}
+import types.{ChunkPos, Claim, TrustRole}
 import store.{ClaimStore}
 
 pub enum CodecError {
     CorruptLine { line_number: usize, reason: String }
 }
 
-fn join_trusted(trusted: Set<String>) -> String {
+fn join_trusted(trusted: Map<String, TrustRole>) -> String {
     var out = String("")
     var first = true
-    for uuid in trusted {
+    for (uuid, role) in trusted {
         if not first {
             out.push_str(",")
         }
-        out.push_str(uuid)
+        let role_name = role.as_str()
+        out.push_str("{uuid}={role_name}")
         first = false
     }
     return out
 }
 
-fn parse_trusted_csv(csv: String) -> Set<String> {
-    var result = Set<String>()
+fn parse_trusted_csv(csv: String) -> Map<String, TrustRole> {
+    var result = Map<String, TrustRole>()
     let trimmed = csv.trim()
     if trimmed.len() == 0 {
         return result
     }
 
     for part in trimmed.split(",") {
-        let uuid = part.trim()
-        if uuid.len() > 0 {
-            result.insert(uuid.copy())
+        let entry = part.trim()
+        if entry.len() == 0 {
+            continue
+        }
+        if let (uuid_part, role_part) = entry.split_once("=") {
+            let uuid = uuid_part.trim()
+            if uuid.len() > 0 {
+                let role = TrustRole.parse(role_part) ?? TrustRole.Build
+                result.insert(uuid.copy(), role)
+            }
+        } else {
+            // Backwards compatibility with v1 entries without explicit role
+            result.insert(entry.copy(), TrustRole.Build)
         }
     }
     return result
@@ -44,9 +55,9 @@ pub fn serialize_store(store: ClaimStore) -> String {
         }
     }
 
-    for (owner_uuid, trusted_set) in store.trusted_by_owner {
-        if trusted_set.len() > 0 {
-            let trusted_csv = join_trusted(trusted_set)
+    for (owner_uuid, trusted_map) in store.trusted_by_owner {
+        if trusted_map.len() > 0 {
+            let trusted_csv = join_trusted(trusted_map)
             out.push_str("TRUST|{owner_uuid}|{trusted_csv}\n")
         }
     }
@@ -54,6 +65,10 @@ pub fn serialize_store(store: ClaimStore) -> String {
     for (pos, claim) in store.claims_by_chunk {
         let trusted_csv = join_trusted(claim.trusted)
         out.push_str("CLAIM|{pos.dimension_id}|{pos.chunk_x}|{pos.chunk_z}|{claim.owner_uuid}|{claim.created_at}|{trusted_csv}\n")
+        for (target_uuid, role) in claim.chunk_trusted {
+            let role_name = role.as_str()
+            out.push_str("ROLE|{pos.dimension_id}|{pos.chunk_x}|{pos.chunk_z}|{target_uuid}|{role_name}\n")
+        }
     }
 
     return out
@@ -95,9 +110,9 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
             }
 
             let owner_uuid = parts[1].copy()
-            let trusted_set = parse_trusted_csv(parts[2])
-            if trusted_set.len() > 0 {
-                store.trusted_by_owner.insert(owner_uuid, trusted_set)
+            let trusted_map = parse_trusted_csv(parts[2])
+            if trusted_map.len() > 0 {
+                store.trusted_by_owner.insert(owner_uuid, trusted_map)
             }
         } else if kind == "CLAIM" {
             if parts.len() != 7 {
@@ -138,6 +153,44 @@ pub fn deserialize_store(content: String, max_chunks_per_player: usize) -> Claim
 
             let pos = ChunkPos.new(dim, cx, cz)
             store.load_claim(pos, claim)
+        } else if kind == "ROLE" {
+            if parts.len() != 6 {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("ROLE record must have 6 fields"),
+                }
+            }
+
+            let dim = i32.parse(parts[1]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid dimension_id"),
+                }
+            }
+            let cx = i32.parse(parts[2]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_x"),
+                }
+            }
+            let cz = i32.parse(parts[3]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid chunk_z"),
+                }
+            }
+            let target_uuid = parts[4].copy()
+            let role = TrustRole.parse(parts[5]) else {
+                fail CodecError.CorruptLine {
+                    line_number: line_number,
+                    reason: String("invalid trust role"),
+                }
+            }
+
+            let pos = ChunkPos.new(dim, cx, cz)
+            if store.claims_by_chunk.contains(pos) {
+                store.claims_by_chunk[pos].chunk_trusted.insert(target_uuid, role)
+            }
         } else {
             fail CodecError.CorruptLine {
                 line_number: line_number,

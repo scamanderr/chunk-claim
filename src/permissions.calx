@@ -1,8 +1,14 @@
-import types.{ChunkPos}
+import types.{ActionKind, ChunkPos}
 import store.{ClaimStore}
 
-// Zero-copy O(1) authorization check for block break/place, container interaction, and entity damage
-pub fn can_interact(store: ClaimStore, player_uuid: String, is_admin: bool, pos: ChunkPos) -> bool {
+// Zero-copy O(1) authorization check for a specific ActionKind (Build, Container, Interact, EntityDamage)
+pub fn can_perform(
+    store: ClaimStore,
+    player_uuid: String,
+    is_admin: bool,
+    pos: ChunkPos,
+    action: ActionKind,
+) -> bool {
     if is_admin {
         return true
     }
@@ -11,10 +17,21 @@ pub fn can_interact(store: ClaimStore, player_uuid: String, is_admin: bool, pos:
         if existing.owner_uuid == player_uuid {
             return true
         }
-        return existing.trusted.contains(player_uuid)
+        if let chunk_role = existing.chunk_trusted.find(player_uuid) {
+            return chunk_role.allows(action)
+        }
+        if let global_role = existing.trusted.find(player_uuid) {
+            return global_role.allows(action)
+        }
+        return false
     }
 
     return true
+}
+
+// Backwards-compatible O(1) full-access check (equivalent to ActionKind.Build)
+pub fn can_interact(store: ClaimStore, player_uuid: String, is_admin: bool, pos: ChunkPos) -> bool {
+    return can_perform(store, player_uuid, is_admin, pos, ActionKind.Build)
 }
 
 // Zero-copy O(1) border check for pistons and fluid flow across chunk boundaries

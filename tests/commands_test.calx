@@ -1,4 +1,4 @@
-import chunkclaim.types.{DIM_OVERWORLD, DIM_NETHER}
+import chunkclaim.types.{DIM_OVERWORLD, DIM_NETHER, TrustRole}
 import chunkclaim.store.{ClaimStore}
 import chunkclaim.commands.{
     CommandContext,
@@ -9,6 +9,8 @@ import chunkclaim.commands.{
     handle_admin_unclaim,
     handle_trust,
     handle_untrust,
+    handle_claim_trust,
+    handle_claim_untrust,
     handle_claim_info,
     handle_claim_list,
 }
@@ -94,7 +96,7 @@ fn test_trust_untrust_and_info_commands() {
     assert(admin_info.ok and admin_info.message.contains("Trusted: Bob"), "admin info should include trusted list")
 
     let bob_info = handle_claim_info(store, bob)
-    assert(bob_info.ok and bob_info.message.contains("Access: trusted"), "trusted player should see Access: trusted")
+    assert(bob_info.ok and bob_info.message.contains("Access: build"), "trusted player should see Access: build")
     assert(not bob_info.message.contains("Trusted:"), "trusted player should not see full trusted list")
 
     let charlie_info = handle_claim_info(store, charlie)
@@ -186,4 +188,50 @@ fn test_unclaim_all_two_step_confirmation_and_expiry() {
     assert(confirmed.message.contains("3") and confirmed.message.contains("0/9"), "confirmation message must report released count and reset quota")
     assert(store.owner_chunk_count(String("uuid-alice")) == 0, "all alice chunks must be released")
     assert(store.owner_chunk_count(String("uuid-bob")) == 1, "other players' claims must remain untouched")
+}
+
+@test
+fn test_granular_trust_roles_and_chunk_overrides_commands() {
+    var store = ClaimStore.with_default_limit()
+    let alice_a = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 0, 0)
+    let alice_b = make_ctx("uuid-alice", "Alice", false, DIM_OVERWORLD, 16, 0)
+    let bob_a = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 0, 0)
+    let bob_b = make_ctx("uuid-bob", "Bob", false, DIM_OVERWORLD, 16, 0)
+
+    _ = handle_claim(mut store, alice_a)
+    _ = handle_claim(mut store, alice_b)
+
+    // Global trust with access role
+    let global_access = handle_trust(mut store, alice_a, String("uuid-bob"), String("Bob"), TrustRole.Access)
+    assert(global_access.ok and global_access.mutated, "global access trust should succeed")
+    assert(global_access.message.contains("access"), "message should report access role")
+
+    // Re-trusting with same role fails
+    let dup = handle_trust(mut store, alice_a, String("uuid-bob"), String("Bob"), TrustRole.Access)
+    assert(not dup.ok and not dup.mutated, "same role should fail with AlreadyTrusted")
+
+    // Per-chunk override in chunk A to container role
+    let chunk_override = handle_claim_trust(mut store, alice_a, String("uuid-bob"), String("Bob"), TrustRole.Container)
+    assert(chunk_override.ok and chunk_override.mutated, "per-chunk trust override should succeed")
+    assert(chunk_override.message.contains("container"), "chunk trust message should mention container")
+
+    // /claim info reflects per-chunk override in chunk A and global role in chunk B
+    let bob_info_a = handle_claim_info(store, bob_a)
+    assert(bob_info_a.message.contains("Access: container"), "bob should see container access in chunk A")
+    let bob_info_b = handle_claim_info(store, bob_b)
+    assert(bob_info_b.message.contains("Access: access"), "bob should see global access role in chunk B")
+
+    let owner_info_a = handle_claim_info(store, alice_a)
+    assert(owner_info_a.message.contains("Bob (container [chunk])"), "owner should see chunk override badge")
+
+    // Removing per-chunk override falls back to global access role
+    let chunk_untrust = handle_claim_untrust(mut store, alice_a, String("uuid-bob"), String("Bob"))
+    assert(chunk_untrust.ok and chunk_untrust.mutated, "per-chunk untrust should succeed")
+
+    let bob_info_a_after = handle_claim_info(store, bob_a)
+    assert(bob_info_a_after.message.contains("Access: access"), "bob should fall back to global access after chunk untrust")
+
+    // Non-owner cannot run /claim trust
+    let non_owner = handle_claim_trust(mut store, bob_a, String("uuid-charlie"), String("Charlie"), TrustRole.Access)
+    assert(not non_owner.ok and not non_owner.mutated, "non-owner must not set chunk trust")
 }

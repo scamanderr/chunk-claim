@@ -36,7 +36,7 @@ pub fn border_relation(store: ClaimStore, viewer_uuid: String, pos: ChunkPos) ->
     if claim.owner_uuid == viewer_uuid {
         return BorderRelation.Own
     }
-    if claim.trusted.contains(viewer_uuid) {
+    if claim.chunk_trusted.contains(viewer_uuid) or claim.trusted.contains(viewer_uuid) {
         return BorderRelation.Trusted
     }
     return BorderRelation.Other

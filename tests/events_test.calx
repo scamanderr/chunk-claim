@@ -1,4 +1,4 @@
-import chunkclaim.types.{ChunkPos, DIM_NETHER, DIM_OVERWORLD, block_to_chunk}
+import chunkclaim.types.{ActionKind, ChunkPos, DIM_NETHER, DIM_OVERWORLD, TrustRole, block_to_chunk}
 import chunkclaim.store.{ClaimStore, ClaimError}
 import chunkclaim.events.{
     DenyCooldownTracker,
@@ -398,4 +398,89 @@ fn test_territory_enter_and_leave_notifications() ! ClaimError {
     // Uncached owner name falls back to raw UUID
     let enter_unknown = territory_transition_message(store, wild_b, unknown_1) else panic("entering uncached owner claim must notify")
     assert(enter_unknown == "Entering uuid-unknown's claim", "expected raw UUID fallback when display name is uncached")
+}
+
+@test
+fn test_granular_roles_enforce_interact_vs_container_vs_build_events() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    var cooldowns = DenyCooldownTracker.new(0)
+    let registry = InteractableRegistry.default()
+    let entities = ProtectedEntityRegistry.default()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let pos = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+
+    try store.claim(alice, pos, 1000)
+
+    // Verify registry classification
+    assert(registry.required_action(String("minecraft:oak_door")) == some(ActionKind.Interact), "doors require Interact")
+    assert(registry.required_action(String("minecraft:stone_pressure_plate")) == some(ActionKind.Interact), "pressure plates require Interact")
+    assert(registry.required_action(String("minecraft:chest")) == some(ActionKind.Container), "chests require Container")
+    assert(registry.required_action(String("minecraft:furnace")) == some(ActionKind.Container), "furnaces require Container")
+    assert(registry.required_action(String("minecraft:repeater")) == some(ActionKind.Build), "repeaters require Build")
+    assert(registry.required_action(String("minecraft:stone")) == none, "stone is not interactable")
+
+    // Access role: can open door, cannot open chest, cannot break blocks, cannot damage sheep
+    match store.trust(alice, bob, TrustRole.Access) {
+        ok => {},
+        err(_) => panic("access trust should succeed"),
+    }
+    let door_access = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:oak_door"),
+        now_ms: 1000,
+    })
+    assert(not door_access.cancelled, "access role must allow opening doors")
+
+    let chest_access = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 1100,
+    })
+    assert(chest_access.cancelled, "access role must block opening chests")
+
+    let break_access = on_block_break(store, mut cooldowns, BlockEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        now_ms: 1200,
+    })
+    assert(break_access.cancelled, "access role must block breaking blocks")
+
+    // Container role: can open door and chest, still cannot break blocks or harm passive mobs
+    match store.trust(alice, bob, TrustRole.Container) {
+        ok => {},
+        err(_) => panic("container trust should succeed"),
+    }
+    let chest_container = on_player_interact(store, mut cooldowns, registry, InteractEvent {
+        player_uuid: bob.copy(),
+        is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        block_x: 4,
+        block_z: 4,
+        target_id: String("minecraft:chest"),
+        now_ms: 1300,
+    })
+    assert(not chest_container.cancelled, "container role must allow opening chests")
+
+    let damage_container = on_entity_damage(store, mut cooldowns, entities, EntityDamageEvent {
+        attacker_uuid: some(bob.copy()),
+        attacker_is_admin: false,
+        dimension_id: DIM_OVERWORLD,
+        entity_x: 4,
+        entity_z: 4,
+        entity_id: String("minecraft:sheep"),
+        now_ms: 1400,
+    })
+    assert(damage_container.cancelled, "container role must block harming passive mobs")
 }

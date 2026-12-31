@@ -6,6 +6,7 @@ import types.{
     DIM_OVERWORLD,
     DIM_NETHER,
     DIM_END,
+    TrustRole,
     UNCLAIM_ALL_CONFIRM_WINDOW_MS,
     block_to_chunk,
 }
@@ -186,19 +187,21 @@ pub fn handle_admin_unclaim(store: mut ClaimStore, ctx: CommandContext) -> Comma
     }
 }
 
-// /trust <player> — authorizes a player across all of the sender's chunks
+// /trust <player> [access|container|build] — authorizes a player across all of the sender's chunks
 pub fn handle_trust(
     store: mut ClaimStore,
     ctx: CommandContext,
     target_uuid: String,
     target_name: String,
+    role: TrustRole = TrustRole.Build,
 ) -> CommandResponse {
-    match store.trust(ctx.sender_uuid, target_uuid) {
+    let role_str = String(role.as_str())
+    match store.trust(ctx.sender_uuid, target_uuid, role) {
         ok => {
             store.remember_name(ctx.sender_uuid, ctx.sender_name)
             store.remember_name(target_uuid, target_name)
             return CommandResponse.success(
-                tr1(ctx.lang, MsgKey.TrustSuccess, "%player%", target_name.copy()),
+                tr2(ctx.lang, MsgKey.TrustSuccess, "%player%", target_name.copy(), "%role%", role_str),
                 true,
             )
         },
@@ -207,9 +210,88 @@ pub fn handle_trust(
                 return CommandResponse.error(tr(ctx.lang, MsgKey.TrustSelfError))
             },
             TrustError.AlreadyTrusted => {
-                return CommandResponse.error(tr1(ctx.lang, MsgKey.TrustAlreadyTrusted, "%player%", target_name.copy()))
+                return CommandResponse.error(
+                    tr2(ctx.lang, MsgKey.TrustAlreadyTrusted, "%player%", target_name.copy(), "%role%", role_str),
+                )
+            },
+            _ => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustUpdateError))
+            },
+        },
+    }
+}
+
+// /claim trust <player> [access|container|build] — sets a per-chunk trust override in the current chunk
+pub fn handle_claim_trust(
+    store: mut ClaimStore,
+    ctx: CommandContext,
+    target_uuid: String,
+    target_name: String,
+    role: TrustRole = TrustRole.Build,
+) -> CommandResponse {
+    let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
+    let role_str = String(role.as_str())
+    match store.trust_chunk(ctx.sender_uuid, pos, target_uuid, role) {
+        ok => {
+            store.remember_name(ctx.sender_uuid, ctx.sender_name)
+            store.remember_name(target_uuid, target_name)
+            let label = format_chunk(pos)
+            return CommandResponse.success(
+                tr3(ctx.lang, MsgKey.ChunkTrustSuccess, "%player%", target_name.copy(), "%role%", role_str, "%chunk%", label),
+                true,
+            )
+        },
+        err(e) => match e {
+            TrustError.CannotTrustSelf => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustSelfError))
+            },
+            TrustError.NotClaimed => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
+            },
+            TrustError.NotOwner { owner_uuid: _ } => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotOwner))
+            },
+            TrustError.AlreadyTrusted => {
+                return CommandResponse.error(
+                    tr2(ctx.lang, MsgKey.TrustAlreadyTrusted, "%player%", target_name.copy(), "%role%", role_str),
+                )
+            },
+            _ => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.TrustUpdateError))
+            },
+        },
+    }
+}
+
+// /claim untrust <player> — removes a per-chunk trust override in the current chunk
+pub fn handle_claim_untrust(
+    store: mut ClaimStore,
+    ctx: CommandContext,
+    target_uuid: String,
+    target_name: String,
+) -> CommandResponse {
+    let pos = block_to_chunk(ctx.dimension_id, ctx.block_x, ctx.block_z)
+    match store.untrust_chunk(ctx.sender_uuid, pos, target_uuid) {
+        ok => {
+            let label = format_chunk(pos)
+            return CommandResponse.success(
+                tr2(ctx.lang, MsgKey.ChunkUntrustSuccess, "%player%", target_name.copy(), "%chunk%", label),
+                true,
+            )
+        },
+        err(e) => match e {
+            TrustError.NotClaimed => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
+            },
+            TrustError.NotOwner { owner_uuid: _ } => {
+                return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotOwner))
             },
             TrustError.NotTrusted => {
+                return CommandResponse.error(
+                    tr1(ctx.lang, MsgKey.ChunkUntrustNotTrusted, "%player%", target_name.copy()),
+                )
+            },
+            _ => {
                 return CommandResponse.error(tr(ctx.lang, MsgKey.TrustUpdateError))
             },
         },
@@ -255,14 +337,28 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
 
     if is_owner or ctx.is_admin {
         var trusted_text = tr(ctx.lang, MsgKey.ClaimInfoNone)
-        if claim.trusted.len() > 0 {
+        if claim.trusted.len() > 0 or claim.chunk_trusted.len() > 0 {
             var joined = String("")
             var first = true
-            for uuid in claim.trusted {
+            for (uuid, role) in claim.trusted {
+                if claim.chunk_trusted.contains(uuid) {
+                    continue
+                }
                 if not first {
                     joined.push_str(", ")
                 }
-                joined.push_str(store.display_name(uuid))
+                let name = store.display_name(uuid)
+                let role_name = role.as_str()
+                joined.push_str("{name} ({role_name})")
+                first = false
+            }
+            for (uuid, role) in claim.chunk_trusted {
+                if not first {
+                    joined.push_str(", ")
+                }
+                let name = store.display_name(uuid)
+                let role_name = role.as_str()
+                joined.push_str("{name} ({role_name} [chunk])")
                 first = false
             }
             trusted_text = joined
@@ -274,9 +370,18 @@ pub fn handle_claim_info(store: ClaimStore, ctx: CommandContext) -> CommandRespo
         )
     }
 
-    if claim.trusted.contains(ctx.sender_uuid) {
+    if let role = claim.effective_role(ctx.sender_uuid) {
         return CommandResponse.success(
-            tr2(ctx.lang, MsgKey.ClaimInfoTrusted, "%chunk%", label, "%owner%", owner_display),
+            tr3(
+                ctx.lang,
+                MsgKey.ClaimInfoTrusted,
+                "%chunk%",
+                label,
+                "%owner%",
+                owner_display,
+                "%role%",
+                String(role.as_str()),
+            ),
             false,
         )
     }

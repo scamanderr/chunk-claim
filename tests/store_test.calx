@@ -1,6 +1,6 @@
-import chunkclaim.types.{ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END}
+import chunkclaim.types.{ActionKind, ChunkPos, DIM_OVERWORLD, DIM_NETHER, DIM_END, TrustRole}
 import chunkclaim.store.{ClaimStore, ClaimError, UnclaimError, TrustError}
-import chunkclaim.permissions.{can_interact, can_border_affect, can_explosion_break}
+import chunkclaim.permissions.{can_interact, can_perform, can_border_affect, can_explosion_break}
 
 @test
 fn test_claim_quota_and_unclaim_refund() ! ClaimError {
@@ -201,4 +201,59 @@ fn test_offline_untrust_name_lookup() ! ClaimError {
         err(_) => panic("offline untrust should succeed"),
     }
     assert(not can_interact(store, bob, false, pos), "untrusted offline player must lose access immediately")
+}
+
+@test
+fn test_granular_trust_roles_and_per_chunk_override() ! ClaimError {
+    var store = ClaimStore.with_default_limit()
+    let alice = String("uuid-alice")
+    let bob = String("uuid-bob")
+    let c1 = ChunkPos.new(DIM_OVERWORLD, 0, 0)
+    let c2 = ChunkPos.new(DIM_OVERWORLD, 1, 0)
+
+    try store.claim(alice, c1, 1000)
+    try store.claim(alice, c2, 1001)
+
+    // Trust role parsing
+    assert(TrustRole.parse(String("access")) == some(TrustRole.Access), "access should parse")
+    assert(TrustRole.parse(String("container")) == some(TrustRole.Container), "container should parse")
+    assert(TrustRole.parse(String("build")) == some(TrustRole.Build), "build should parse")
+    assert(TrustRole.parse(String("builder")) == some(TrustRole.Build), "builder alias should parse")
+    assert(TrustRole.parse(String("unknown")) == none, "unknown role should return none")
+
+    // Global Access role: Interact only
+    match store.trust(alice, bob, TrustRole.Access) {
+        ok => {},
+        err(_) => panic("global access trust should succeed"),
+    }
+    assert(can_perform(store, bob, false, c1, ActionKind.Interact), "access role must allow Interact")
+    assert(not can_perform(store, bob, false, c1, ActionKind.Container), "access role must deny Container")
+    assert(not can_perform(store, bob, false, c1, ActionKind.Build), "access role must deny Build")
+    assert(not can_perform(store, bob, false, c1, ActionKind.EntityDamage), "access role must deny EntityDamage")
+
+    // Upgrade global role to Container: Interact + Container
+    match store.trust(alice, bob, TrustRole.Container) {
+        ok => {},
+        err(_) => panic("upgrading global role to container should succeed"),
+    }
+    assert(can_perform(store, bob, false, c1, ActionKind.Interact), "container role must allow Interact")
+    assert(can_perform(store, bob, false, c1, ActionKind.Container), "container role must allow Container")
+    assert(not can_perform(store, bob, false, c1, ActionKind.Build), "container role must deny Build")
+
+    // Per-chunk override on c1 to Build does not affect c2
+    match store.trust_chunk(alice, c1, bob, TrustRole.Build) {
+        ok => {},
+        err(_) => panic("per-chunk trust override should succeed"),
+    }
+    assert(can_perform(store, bob, false, c1, ActionKind.Build), "c1 override must allow Build")
+    assert(can_perform(store, bob, false, c1, ActionKind.EntityDamage), "c1 override must allow EntityDamage")
+    assert(not can_perform(store, bob, false, c2, ActionKind.Build), "c2 must stay at global Container role")
+
+    // Removing per-chunk override reverts c1 back to global Container role
+    match store.untrust_chunk(alice, c1, bob) {
+        ok => {},
+        err(_) => panic("per-chunk untrust should succeed"),
+    }
+    assert(not can_perform(store, bob, false, c1, ActionKind.Build), "c1 must revert to global Container role")
+    assert(can_perform(store, bob, false, c1, ActionKind.Container), "c1 must still allow Container from global trust")
 }

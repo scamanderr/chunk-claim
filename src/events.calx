@@ -1,9 +1,9 @@
 // Protection event handlers for blocks and container/block interactions
 // All authorization checks delegate strictly to permissions.calx in O(1)
 
-import types.{ChunkPos, DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
+import types.{ActionKind, ChunkPos, DENY_MESSAGE_COOLDOWN_MS, block_to_chunk}
 import store.{ClaimStore}
-import permissions.{can_interact, can_border_affect, can_explosion_break}
+import permissions.{can_perform, can_border_affect, can_explosion_break}
 import i18n.{Lang, MsgKey, tr, tr1}
 
 pub struct EventDecision {
@@ -68,19 +68,40 @@ impl DenyCooldownTracker {
     }
 }
 
-// Data-driven lookup table for protected interactable blocks and entities
-// Built once at startup and queried in O(1) for exact IDs plus a short family-suffix list
+// Data-driven lookup table for protected interactable blocks and entities,
+// classified by minimum ActionKind required (Interact vs Container vs Build).
+// Built once at startup and queried in O(1) for exact IDs plus short family-suffix lists.
 pub struct InteractableRegistry {
-    exact_ids: Set<String>
-    family_suffixes: List<String>
+    interact_exact: Set<String>
+    interact_suffixes: List<String>
+    container_exact: Set<String>
+    container_suffixes: List<String>
+    build_exact: Set<String>
+    build_suffixes: List<String>
 }
 
 impl InteractableRegistry {
     pub fn default() -> InteractableRegistry {
-        var exact = Set<String>()
+        // Basic access: doors, trapdoors, fence gates, buttons, levers, pressure plates, beds, bells
+        var interact_exact = Set<String>()
+        for id in ["lever", "bell"] {
+            interact_exact.insert(String(id))
+        }
+        var interact_suffixes = List<String>()
+        for suffix in [
+            "_door",
+            "_trapdoor",
+            "_fence_gate",
+            "_button",
+            "_pressure_plate",
+            "_bed",
+        ] {
+            interact_suffixes.push(String(suffix))
+        }
 
-        // Containers and item storage
-        let storage_ids = [
+        // Container access: chests, barrels, furnaces, hoppers, shulker boxes, brewing, crafting stations
+        var container_exact = Set<String>()
+        for id in [
             "chest",
             "trapped_chest",
             "copper_chest",
@@ -98,27 +119,6 @@ impl InteractableRegistry {
             "decorated_pot",
             "jukebox",
             "lectern",
-        ]
-        for id in storage_ids {
-            exact.insert(String(id))
-        }
-
-        // Redstone components and interactive mechanisms
-        let redstone_ids = [
-            "lever",
-            "repeater",
-            "comparator",
-            "daylight_detector",
-            "note_block",
-            "bell",
-            "tnt",
-        ]
-        for id in redstone_ids {
-            exact.insert(String(id))
-        }
-
-        // Stateful world blocks and display entities
-        let stateful_ids = [
             "beacon",
             "anvil",
             "chipped_anvil",
@@ -128,9 +128,25 @@ impl InteractableRegistry {
             "water_cauldron",
             "lava_cauldron",
             "powder_snow_cauldron",
-            "respawn_anchor",
             "campfire",
             "soul_campfire",
+        ] {
+            container_exact.insert(String(id))
+        }
+        var container_suffixes = List<String>()
+        for suffix in ["_shulker_box", "_copper_chest"] {
+            container_suffixes.push(String(suffix))
+        }
+
+        // Full build access: redstone tuning, explosives, signs, displays, stateful grief targets
+        var build_exact = Set<String>()
+        for id in [
+            "repeater",
+            "comparator",
+            "daylight_detector",
+            "note_block",
+            "tnt",
+            "respawn_anchor",
             "cake",
             "dragon_egg",
             "flower_pot",
@@ -139,51 +155,67 @@ impl InteractableRegistry {
             "armor_stand",
             "item_frame",
             "glow_item_frame",
-        ]
-        for id in stateful_ids {
-            exact.insert(String(id))
+        ] {
+            build_exact.insert(String(id))
         }
-
-        // Variant families (wood types, dye colors, oxidation states)
-        var suffixes = List<String>()
-        let family_list = [
-            "_door",
-            "_trapdoor",
-            "_fence_gate",
-            "_button",
-            "_shulker_box",
-            "_bed",
+        var build_suffixes = List<String>()
+        for suffix in [
             "_sign",
             "_hanging_sign",
             "_candle",
             "_candle_cake",
-            "_copper_chest",
             "_copper_bulb",
-        ]
-        for suffix in family_list {
-            suffixes.push(String(suffix))
+        ] {
+            build_suffixes.push(String(suffix))
         }
 
         return InteractableRegistry {
-            exact_ids: exact,
-            family_suffixes: suffixes,
+            interact_exact: interact_exact,
+            interact_suffixes: interact_suffixes,
+            container_exact: container_exact,
+            container_suffixes: container_suffixes,
+            build_exact: build_exact,
+            build_suffixes: build_suffixes,
         }
+    }
+
+    // Classifies target_id (with or without "minecraft:" prefix) into the required ActionKind,
+    // or none if the block is not protected for interaction.
+    pub fn required_action(self, target_id: String) -> ActionKind? {
+        let normalized = target_id.trim_prefix("minecraft:")
+
+        if self.interact_exact.contains(normalized) {
+            return some(ActionKind.Interact)
+        }
+        if self.container_exact.contains(normalized) {
+            return some(ActionKind.Container)
+        }
+        if self.build_exact.contains(normalized) {
+            return some(ActionKind.Build)
+        }
+
+        for suffix in self.interact_suffixes {
+            if normalized.ends_with(suffix) {
+                return some(ActionKind.Interact)
+            }
+        }
+        for suffix in self.container_suffixes {
+            if normalized.ends_with(suffix) {
+                return some(ActionKind.Container)
+            }
+        }
+        for suffix in self.build_suffixes {
+            if normalized.ends_with(suffix) {
+                return some(ActionKind.Build)
+            }
+        }
+
+        return none
     }
 
     // Returns true if target_id (with or without "minecraft:" prefix) is protected
     pub fn is_protected(self, target_id: String) -> bool {
-        let normalized = target_id.trim_prefix("minecraft:")
-        if self.exact_ids.contains(normalized) {
-            return true
-        }
-
-        for suffix in self.family_suffixes {
-            if normalized.ends_with(suffix) {
-                return true
-            }
-        }
-
-        return false
+        return self.required_action(target_id) != none
     }
 }
 
@@ -227,7 +259,7 @@ pub fn on_block_break(
     ev: BlockEvent,
 ) -> EventDecision {
     let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
-    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+    if can_perform(store, ev.player_uuid, ev.is_admin, pos, ActionKind.Build) {
         return EventDecision.allow()
     }
 
@@ -246,7 +278,7 @@ pub fn on_block_place(
     ev: BlockEvent,
 ) -> EventDecision {
     let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
-    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+    if can_perform(store, ev.player_uuid, ev.is_admin, pos, ActionKind.Build) {
         return EventDecision.allow()
     }
 
@@ -265,12 +297,10 @@ pub fn on_player_interact(
     registry: InteractableRegistry,
     ev: InteractEvent,
 ) -> EventDecision {
-    if not registry.is_protected(ev.target_id) {
-        return EventDecision.allow()
-    }
+    let required = registry.required_action(ev.target_id) else return EventDecision.allow()
 
     let pos = block_to_chunk(ev.dimension_id, ev.block_x, ev.block_z)
-    if can_interact(store, ev.player_uuid, ev.is_admin, pos) {
+    if can_perform(store, ev.player_uuid, ev.is_admin, pos, required) {
         return EventDecision.allow()
     }
 
@@ -480,7 +510,7 @@ pub fn on_entity_damage(
     }
 
     let attacker_uuid = ev.attacker_uuid else return EventDecision.cancel_silent()
-    if can_interact(store, attacker_uuid, ev.attacker_is_admin, pos) {
+    if can_perform(store, attacker_uuid, ev.attacker_is_admin, pos, ActionKind.EntityDamage) {
         return EventDecision.allow()
     }
 

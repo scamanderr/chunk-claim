@@ -55,6 +55,7 @@ import types.{
     DIM_END,
     DIM_NETHER,
     DIM_OVERWORLD,
+    TrustRole,
     block_to_chunk,
 }
 import store.{ClaimStore}
@@ -78,6 +79,8 @@ import commands.{
     handle_claim,
     handle_claim_info,
     handle_claim_list,
+    handle_claim_trust,
+    handle_claim_untrust,
     handle_trust,
     handle_unclaim,
     handle_unclaim_all_confirm,
@@ -409,7 +412,7 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
     if cmd.command == "claim" {
         let admin = try is_admin(ctx, p)
         if arg_name == "sub" {
-            for opt in ["info", "list", "show", "map"] {
+            for opt in ["info", "list", "show", "map", "trust", "untrust"] {
                 if opt.starts_with(prefix) {
                     choices.push(String(opt))
                 }
@@ -424,6 +427,44 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
             }
             if admin and sub == "admin" and String("unclaim").starts_with(prefix) {
                 choices.push(String("unclaim"))
+            } else if sub == "trust" {
+                let self_uuid = uuid_to_string(try ctx.player_uuid(p))
+                let players = try ctx.server_players()
+                for info in players {
+                    let candidate = Player { raw: info.player }
+                    let ok(u) = ctx.player_uuid(candidate) else continue
+                    if uuid_to_string(u) == self_uuid {
+                        continue
+                    }
+                    let ok(pname) = ctx.player_name(candidate) else continue
+                    if pname.to_lower_root().starts_with(prefix) {
+                        choices.push(pname)
+                    }
+                }
+            } else if sub == "untrust" {
+                let loc = try ctx.player_location(p)
+                let dim = try world_dimension_id(ctx, World { raw: loc.world })
+                let pos = block_to_chunk(dim, floor_coord(loc.x), floor_coord(loc.z))
+                if let claim = store.get_claim(pos) {
+                    for (uuid_str, _) in claim.chunk_trusted {
+                        let display = store.display_name(uuid_str)
+                        if display.to_lower_root().starts_with(prefix) {
+                            choices.push(display)
+                        }
+                    }
+                }
+            }
+        } else if arg_name == "value" {
+            let sub = match arg_text(cmd, "sub") {
+                ok(v) => (v ?? String()).to_lower_root(),
+                err(_) => String(),
+            }
+            if sub == "trust" {
+                for role_opt in ["access", "container", "build"] {
+                    if role_opt.starts_with(prefix) {
+                        choices.push(String(role_opt))
+                    }
+                }
             }
         }
     } else if cmd.command == "unclaim" {
@@ -441,19 +482,26 @@ fn suggest_command(ctx: RegionCtx, cmd: CommandInput, p: Player, store: ClaimSto
             }
         }
     } else if cmd.command == "trust" {
-        let self_uuid = uuid_to_string(try ctx.player_uuid(p))
-        let already_trusted = store.get_trusted(self_uuid)
-        let players = try ctx.server_players()
-        for info in players {
-            let candidate = Player { raw: info.player }
-            let ok(u) = ctx.player_uuid(candidate) else continue
-            let uuid_str = uuid_to_string(u)
-            if uuid_str == self_uuid or already_trusted.contains(uuid_str) {
-                continue
+        if arg_name == "role" {
+            for role_opt in ["access", "container", "build"] {
+                if role_opt.starts_with(prefix) {
+                    choices.push(String(role_opt))
+                }
             }
-            let ok(pname) = ctx.player_name(candidate) else continue
-            if pname.to_lower_root().starts_with(prefix) {
-                choices.push(pname)
+        } else {
+            let self_uuid = uuid_to_string(try ctx.player_uuid(p))
+            let players = try ctx.server_players()
+            for info in players {
+                let candidate = Player { raw: info.player }
+                let ok(u) = ctx.player_uuid(candidate) else continue
+                let uuid_str = uuid_to_string(u)
+                if uuid_str == self_uuid {
+                    continue
+                }
+                let ok(pname) = ctx.player_name(candidate) else continue
+                if pname.to_lower_root().starts_with(prefix) {
+                    choices.push(pname)
+                }
             }
         }
     } else if cmd.command == "untrust" {
@@ -509,10 +557,19 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
         if target_name.is_empty() {
             fail Text.plain(tr(cctx.lang, MsgKey.TrustUsage))
         }
+        let role_raw = (try arg_text(cmd, "role")) ?? String()
+        let role = if role_raw.is_empty() {
+            TrustRole.Build
+        } else {
+            let parsed = TrustRole.parse(role_raw) else {
+                fail Text.plain(tr1(cctx.lang, MsgKey.TrustInvalidRole, "%role%", role_raw))
+            }
+            parsed
+        }
         let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
             fail Text.plain(tr1(cctx.lang, MsgKey.TrustPlayerOffline, "%player%", target_name))
         }
-        handle_trust(mut store, cctx, target_uuid, resolved_name)
+        handle_trust(mut store, cctx, target_uuid, resolved_name, role)
     } else if cmd.command == "untrust" {
         let target_name = (try arg_text(cmd, "player")) ?? String()
         if target_name.is_empty() {
@@ -585,6 +642,47 @@ fn run_command(ctx: RegionCtx, cmd: CommandInput, p: Player) ! Text {
             let markup = render_chunk_map(store, cctx.sender_uuid, pos, cfg.map_radius, facing, cctx.lang)
             try reply(ctx, Text.parse(markup), false)
             return
+        } else if sub == "trust" {
+            let target_name = (try arg_text(cmd, "action")) ?? String()
+            if target_name.is_empty() {
+                fail Text.plain(tr(cctx.lang, MsgKey.ChunkTrustUsage))
+            }
+            let role_raw = (try arg_text(cmd, "value")) ?? String()
+            let role = if role_raw.is_empty() {
+                TrustRole.Build
+            } else {
+                let parsed = TrustRole.parse(role_raw) else {
+                    fail Text.plain(tr1(cctx.lang, MsgKey.TrustInvalidRole, "%role%", role_raw))
+                }
+                parsed
+            }
+            let (target_uuid, resolved_name) = (try resolve_player_uuid(ctx, target_name)) else {
+                fail Text.plain(tr1(cctx.lang, MsgKey.TrustPlayerOffline, "%player%", target_name))
+            }
+            handle_claim_trust(mut store, cctx, target_uuid, resolved_name, role)
+        } else if sub == "untrust" {
+            let target_name = (try arg_text(cmd, "action")) ?? String()
+            if target_name.is_empty() {
+                fail Text.plain(tr(cctx.lang, MsgKey.ChunkUntrustUsage))
+            }
+            let pos = block_to_chunk(cctx.dimension_id, cctx.block_x, cctx.block_z)
+            let resolved = if let online = try resolve_player_uuid(ctx, target_name) {
+                some(online)
+            } else if let cached = store.find_uuid_by_name(target_name) {
+                some(cached)
+            } else if let claim = store.get_claim(pos) {
+                if claim.chunk_trusted.contains(target_name) {
+                    some((target_name.copy(), target_name.copy()))
+                } else {
+                    none
+                }
+            } else {
+                none
+            }
+            let (target_uuid, resolved_name) = resolved else {
+                fail Text.plain(tr1(cctx.lang, MsgKey.ChunkUntrustNotTrusted, "%player%", target_name))
+            }
+            handle_claim_untrust(mut store, cctx, target_uuid, resolved_name)
         } else if sub == "admin" {
             let action = ((try arg_text(cmd, "action")) ?? String()).to_lower_root()
             if action == "unclaim" {
@@ -614,11 +712,13 @@ impl Part for Commands {
     fn part_load(ctx: GlobalCtx) ! AbiError {
         let sub_arg = arg_spec("sub", "word", LinkedMap<String, Tag>(), true)
         let action_arg = arg_spec("action", "word", LinkedMap<String, Tag>(), true)
+        let value_arg = arg_spec("value", "word", LinkedMap<String, Tag>(), true)
         let player_arg = arg_spec("player", "word", LinkedMap<String, Tag>(), true)
+        let role_arg = arg_spec("role", "word", LinkedMap<String, Tag>(), true)
 
         _ = try ctx.command_register(command_spec(
             [String("claim")],
-            [sub_arg.copy(), action_arg.copy()],
+            [sub_arg.copy(), action_arg.copy(), value_arg],
             0,
             "chunkclaim.use",
             "region",
@@ -632,7 +732,7 @@ impl Part for Commands {
         ))
         _ = try ctx.command_register(command_spec(
             [String("trust")],
-            [player_arg.copy()],
+            [player_arg.copy(), role_arg],
             -1,
             "chunkclaim.use",
             "region",
