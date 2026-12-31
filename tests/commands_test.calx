@@ -251,12 +251,12 @@ fn test_claim_flag_command_and_allowlist() {
     // Listing flags with no args shows defaults
     let list_res = handle_claim_flag(mut store, alice, String(""), String(""), limited_allowlist)
     assert(list_res.ok and not list_res.mutated, "listing flags should succeed without mutating")
-    assert(list_res.message.contains("pvp=off") and list_res.message.contains("public_interact=off"), "default flags must be off")
+    assert(list_res.message.contains("PvP: Off") and list_res.message.contains("Public Interaction: Off"), "default flags must be Off")
 
     // Owner toggles allowed flag on
     let set_pvp = handle_claim_flag(mut store, alice, String("pvp"), String("on"), limited_allowlist)
     assert(set_pvp.ok and set_pvp.mutated, "owner should toggle allowed flag")
-    assert(set_pvp.message.contains("pvp") and set_pvp.message.contains("on"), "response should confirm pvp on")
+    assert(set_pvp.message.contains("PvP") and set_pvp.message.contains("On"), "response should confirm PvP On")
 
     // Owner cannot toggle flag omitted from server allowlist
     let disallowed = handle_claim_flag(mut store, alice, String("explosions"), String("on"), limited_allowlist)

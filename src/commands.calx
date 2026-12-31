@@ -483,17 +483,30 @@ pub fn is_flag_allowed(allowed_flags: List<String>, flag: ClaimFlag) -> bool {
     return false
 }
 
-fn format_flags_summary(flags: ChunkFlags) -> String {
+fn localized_flag_name(lang: Lang, flag: ClaimFlag) -> String {
+    return match flag {
+        ClaimFlag.Pvp => tr(lang, MsgKey.FlagPvp),
+        ClaimFlag.Explosions => tr(lang, MsgKey.FlagExplosions),
+        ClaimFlag.FireSpread => tr(lang, MsgKey.FlagFireSpread),
+        ClaimFlag.MobGriefing => tr(lang, MsgKey.FlagMobGriefing),
+        ClaimFlag.PublicInteract => tr(lang, MsgKey.FlagPublicInteract),
+    }
+}
+
+fn localized_flag_state(lang: Lang, enabled: bool) -> String {
+    return if enabled {
+        tr(lang, MsgKey.FlagStateOn)
+    } else {
+        tr(lang, MsgKey.FlagStateOff)
+    }
+}
+
+fn format_flags_summary(lang: Lang, flags: ChunkFlags) -> String {
     var out = String("")
-    var first = true
     for flag in ClaimFlag.all() {
-        if not first {
-            out.push_str(", ")
-        }
-        let name = flag.as_str()
-        let state = if flags.get(flag) { "on" } else { "off" }
-        out.push_str("{name}={state}")
-        first = false
+        let name = localized_flag_name(lang, flag)
+        let state = localized_flag_state(lang, flags.get(flag))
+        out.push_str("\n- {name}: {state}")
     }
     return out
 }
@@ -514,7 +527,7 @@ pub fn handle_claim_flag(
         let flags = store.get_flags(pos) else {
             return CommandResponse.error(tr(ctx.lang, MsgKey.UnclaimNotClaimed))
         }
-        let summary = format_flags_summary(flags)
+        let summary = format_flags_summary(ctx.lang, flags)
         return CommandResponse.success(
             tr2(ctx.lang, MsgKey.ClaimFlagList, "%chunk%", label, "%flags%", summary),
             false,
@@ -525,9 +538,10 @@ pub fn handle_claim_flag(
         return CommandResponse.error(tr1(ctx.lang, MsgKey.ClaimFlagInvalid, "%flag%", flag_name.copy()))
     }
 
+    let display_flag = localized_flag_name(ctx.lang, flag)
     if not ctx.is_admin and not is_flag_allowed(allowed_flags, flag) {
         return CommandResponse.error(
-            tr1(ctx.lang, MsgKey.ClaimFlagDisallowed, "%flag%", String(flag.as_str())),
+            tr1(ctx.lang, MsgKey.ClaimFlagDisallowed, "%flag%", display_flag),
         )
     }
 
@@ -543,13 +557,13 @@ pub fn handle_claim_flag(
 
     match store.set_flag(ctx.sender_uuid, ctx.is_admin, pos, flag, enabled) {
         ok => {
-            let state_str = String(if enabled { "on" } else { "off" })
+            let state_str = localized_flag_state(ctx.lang, enabled)
             return CommandResponse.success(
                 tr3(
                     ctx.lang,
                     MsgKey.ClaimFlagSet,
                     "%flag%",
-                    String(flag.as_str()),
+                    display_flag,
                     "%state%",
                     state_str,
                     "%chunk%",
