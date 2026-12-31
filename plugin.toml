@@ -12,6 +12,13 @@ homepage = "https://github.com/scamanderr/chunk-claim"
 source = "https://github.com/scamanderr/chunk-claim"
 issues = "https://github.com/scamanderr/chunk-claim/issues"
 license = "MIT"
+notes = """
+- Added particle chunk borders (/claim show) with color-coded ownership and optional 5-second auto-display after /claim.
+- Added color-coded ASCII chunk minimap (/claim map) with cardinal compass, configurable radius, and nearby owner legend.
+- Added automatic client localization (English, Portuguese, and Spanish) with configurable default_language fallback.
+- Added bulk unclaim (/unclaim all) with 15-second two-step confirmation (/unclaim all confirm).
+- Updated compatibility to Calcite 1.0.2 (Minecraft 26.4.1, protocol 779).
+"""
 description_file = "assets/description.md"
 translations_file = "assets/translations.json"
 commands = [
